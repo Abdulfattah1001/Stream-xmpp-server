@@ -12,6 +12,7 @@ import java.util.Base64;
 import java.util.concurrent.*;
 import java.util.logging.Logger;
 
+import streammessenger.config.ServerConfig;
 import streammessenger.db.DatabaseManager;
 
 /**
@@ -50,14 +51,9 @@ public final class PushNotificationService {
     private static final String APNS_SANDBOX_URL =
             "https://api.sandbox.push.apple.com/3/device/%s";
 
-    //TODO: This should be hidden
-    private final String PRIVATE_KEY = "***PRIVATE KEY REMOVED***\n";
-
-    //TODO: This should be hidden
-    private final String CLIENT_EMAIL = "firebase-adminsdk-x7ial@stream-6fa32.iam.gserviceaccount.com";
-
+    private final String PRIVATE_KEY;
+    private final String CLIENT_EMAIL;
     private final String fcmProjectId;
-    //private final String fcmServiceAccountJson; // OAuth2 access token source
     private final String apnsBundleId;
     private final boolean isDev;
     private final DatabaseManager db;
@@ -75,15 +71,20 @@ public final class PushNotificationService {
     private volatile long fcmTokenExpiresAt = 0;
 
     private static PushNotificationService instance = null;
+    private final ServerConfig config;
 
     public PushNotificationService(String fcmProjectId,
-                                    String apnsBundleId,
-                                    boolean isDev,
-                                    DatabaseManager db) {
+                                   String apnsBundleId,
+                                   boolean isDev,
+                                   DatabaseManager db, ServerConfig config) {
         this.fcmProjectId          = fcmProjectId;
         this.apnsBundleId          = apnsBundleId;
         this.isDev                 = isDev;
         this.db                    = db;
+        this.config = config;
+        this.PRIVATE_KEY = new String(Base64.getDecoder().decode(config.getPrivateKey()), StandardCharsets.UTF_8);
+        this.CLIENT_EMAIL = config.getClientEmail();
+
     }
 
     public static PushNotificationService getInstance() {
@@ -246,11 +247,6 @@ public final class PushNotificationService {
             logger.warning("Push failed for userId=" + toUserId + ": " + e.getMessage());
         }
 
-        // Log the attempt
-        /*db.logPushNotification(toUserId, target.pushToken(),
-                target.platform(), type, referenceId,
-                success, errorCode, idempotencyKey);*/
-
         if (!success && "TOKEN_EXPIRED".equals(errorCode)) {
             // Token is invalid - clear it so we stop trying
             db.clearPushToken(toUserId, target.pushToken());
@@ -271,7 +267,7 @@ public final class PushNotificationService {
         String url = String.format(FCM_URL, fcmProjectId);
 
         // Build FCM v1 payload
-        String payloadOld = String.format("""
+        String payload = String.format("""
             {
               "message": {
                 "token": "%s",
@@ -281,7 +277,8 @@ public final class PushNotificationService {
                 },
                 "data": {
                   "type": "%s",
-                  "reference_id": "%s"
+                  "reference_id": "%s",
+                  encrypted_content: "",
                 },
                 "android": {
                   "priority": "HIGH",
@@ -300,15 +297,13 @@ public final class PushNotificationService {
                 referenceId != null ? referenceId : ""
         );
 
-        String payload = String.format("""
+        /**String payload = String.format("""
                         {
                           "message": {
                             "token": "%s",
                             "data": {
                               "type": "%s",
                               "uid": "%s",
-                              "info": "{\\"displayName\\":\\"Abdulfattah Ameen\\",\\"displayStatus\\":\\"If not me, then who?\\"}",
-                              "reference_id": "%s",
                               "sessionId": "%s"
                             },
                             "android": {
@@ -322,7 +317,7 @@ public final class PushNotificationService {
                 "u_c8705362",
                 referenceId != null ? referenceId : "",
                 referenceId != null ? referenceId : ""
-        );
+        );*/
 
         return postJson(url, payload,
                 "Authorization", "Bearer " + accessToken);

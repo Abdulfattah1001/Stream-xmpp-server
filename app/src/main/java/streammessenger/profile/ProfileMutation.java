@@ -30,4 +30,13 @@ public interface ProfileMutation {
                 p.metadata(), p.at()
         );
     }
+
+    static ProfileMutation avatarUrl(String url) {
+        return p -> new Profile(
+                p.userId(), p.username(),
+                p.version(), p.displayName(),
+                url, p.statusText(),
+                p.metadata(), p.at()
+        );
+    }
 }

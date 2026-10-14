@@ -8,6 +8,7 @@ import java.security.KeyFactory;
 import java.security.PrivateKey;
 import java.security.Signature;
 import java.security.spec.PKCS8EncodedKeySpec;
+import java.time.Clock;
 import java.util.Base64;
 import java.util.concurrent.*;
 import java.util.logging.Logger;
@@ -118,7 +119,61 @@ public final class PushNotificationService {
             };
 
             sendPush(target, title, body, "message",
-                    toUserId, null);
+                    toUserId, null, null);
+        });
+    }
+
+    /**
+     * Sends a "new message" push notification.
+     * Called when a message is stored offline.
+     */
+    public void sendMessageNotification(String toUserId,
+                                        String messageId,
+                                        String senderId,
+                                        String messageType,
+                                        String content) {
+        executor.execute(() -> {
+            DatabaseManager.PushTarget target = db.getPushTarget(toUserId);
+            if (target == null || target.pushToken() == null) return;
+            String errorCode = null;
+            boolean success = false;
+
+            try{
+                String accessToken = getFCMAccessToken();
+                String url = String.format(FCM_URL, fcmProjectId);
+
+                // Build FCM v1 payload
+                String payload = String.format("""
+                        {
+                          "message": {
+                            "token": "%s",
+                            "data": {
+                              "type": "chat",
+                              "sender_id": "%s",
+                              "msg_type": "%s",
+                              "msg_id": "%s",
+                              "content": "%s",
+                              "timestamp": "%s"
+                            },
+                            "android": {
+                              "priority": "HIGH"
+                            }
+                          }
+                        }
+                        """, target.pushToken(), senderId, messageType, messageId, content,Clock.systemUTC().instant().getEpochSecond());
+
+               success = postJson(url, payload,
+                        "Authorization", "Bearer " + accessToken);
+
+            } catch (Exception e) {
+                errorCode = e.getMessage();
+                logger.warning("Push failed for userId=" + toUserId + ": " + e.getMessage());
+            }
+
+            if (!success && "TOKEN_EXPIRED".equals(errorCode)) {
+                // Token is invalid - clear it so we stop trying
+                db.clearPushToken(toUserId, target.pushToken());
+            }
         });
     }
 
@@ -138,14 +193,14 @@ public final class PushNotificationService {
                     emoji + " Incoming " + callType + " call",
                     callerDisplayName,
                     "call",
-                    toUserId, callId);
+                    toUserId, callId, null);
         });
     }
 
     public void sendPushCallNotification(String toUserId,
                                          String callerDisplayName,
                                          String callType,
-                                         String callId){
+                                         String callId, String fromId){
         executor.execute(() -> {
 
             DatabaseManager.PushTarget target = db.getPushTarget(toUserId);
@@ -158,7 +213,7 @@ public final class PushNotificationService {
                     emoji + " Incoming " + callType + " call",
                     callerDisplayName,
                     "video",
-                    toUserId, callId);
+                    toUserId, callId, fromId);
         });
     }
 
@@ -181,7 +236,7 @@ public final class PushNotificationService {
             };
 
             sendPush(target, groupName, body,
-                    "group_message", toUserId, null);
+                    "group_message", toUserId, null, null);
         });
     }
 
@@ -197,7 +252,7 @@ public final class PushNotificationService {
             sendPush(target,
                     authorName + " posted a status",
                     "Tap to view",
-                    "status", toUserId, null);
+                    "status", toUserId, null, null);
         });
     }
 
@@ -214,7 +269,7 @@ public final class PushNotificationService {
             sendPush(target,
                     authorName + " published an article",
                     blogTitle,
-                    "blog", toUserId, null);
+                    "blog", toUserId, null, null);
         });
     }
 
@@ -227,7 +282,8 @@ public final class PushNotificationService {
                            String body, // Name
                            String type,
                            String toUserId,
-                           String referenceId) {
+                           String referenceId,
+                          String callerId) {
         // Idempotency key prevents duplicate pushes
         String idempotencyKey = type + ":" + toUserId + ":"
                 + System.currentTimeMillis() / 60_000; // 1-minute window
@@ -238,7 +294,7 @@ public final class PushNotificationService {
 
         try {
             if ("android".equalsIgnoreCase(target.platform())) {
-                success = sendFCM(target.pushToken(), title, body, type, referenceId);
+                success = sendFCM(target.pushToken(), title, body, type, referenceId, callerId);
             } else if ("ios".equalsIgnoreCase(target.platform())) {
                 success = sendAPNs(target.pushToken(), title, body,
                         type, referenceId);
@@ -262,61 +318,39 @@ public final class PushNotificationService {
                               String title,
                               String body,
                               String type,
-                              String referenceId) throws IOException {
+                              String referenceId,
+                            String senderId) throws IOException {
 
         String accessToken = getFCMAccessToken();
         String url = String.format(FCM_URL, fcmProjectId);
+        /**
+         * "notification" : {
+         *                                 "channel_id": "messages",
+         *                                 "sound": "default"
+         *                               }
+         */
 
         // Build FCM v1 payload
-        /*String payload = String.format("""
-            {
-              "message": {
-                "token": "%s",
-                "notification": {
-                  "title": "%s",
-                  "body": "%s"
-                },
-                "data": {
-                  "type": "%s",
-                  "reference_id": "%s",
-                  "encrypted_content": "",
-                },
-                "android": {
-                  "priority": "HIGH",
-                  "notification": {
-                    "channel_id": "messages",
-                    "sound": "default"
-                  }
-                }
-              }
-            }
-            """,
-                escapeJson(token),
-                escapeJson(title),
-                escapeJson(body),
-                type,
-                referenceId != null ? referenceId : ""
-        );*/
-
         String payload = String.format("""
                         {
                           "message": {
                             "token": "%s",
                             "data": {
                               "type": "%s",
-                              "uid": "%s",
+                              "sender_id": "%s",
                               "name": "%s",
                               "sessionId": "%s"
                             },
                             "android": {
-                              "priority": "HIGH"
+                              "priority": "HIGH",
+                              
                             }
                           }
                         }
             """,
                 escapeJson(token),
                 type,
-                "u_c8705362",
+                senderId,
                 body,
                 referenceId != null ? referenceId : ""
         );

@@ -7,6 +7,7 @@ import javax.xml.stream.events.Attribute;
 import javax.xml.stream.events.StartElement;
 import javax.xml.stream.events.XMLEvent;
 
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -301,9 +302,9 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                     logger.info("Routing call ended stanza ....");
                     stanza = String.format("""
                             <message type='chat' from='%s' to='%s' id='%s'>
-                                <call xmlns='urn:xmpp:call:1' sid='%s' action='ended' media='video' duration='%d'/>
+                                <call xmlns='urn:xmpp:call:1' sid='%s' action='ended' media='video' duration='%d' started-at='%d'/>
                             </message>
-                            """, session.getUid(), toContactId, callId,  parsed.callId(), parsed.callDuration());
+                            """, session.getUid(), toContactId, callId,  parsed.callId(), parsed.callDuration(), parsed.startedAt());
                 }
             }
 
@@ -314,12 +315,23 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                 if(s.isAuthenticated()) s.writeXML(xml);
             });
 
-            logger.info("Call XML sent is: "+stanza);
-
             if("invite".equals(parsed.callAction())) {
                 PushNotificationService.getInstance()
-                        .sendPushCallNotification(toContactId, parsed.roomName(), "video", parsed.callId());
+                        .sendPushCallNotification(toContactId, parsed.roomName(), "video", parsed.callId(), session.getUid());
             }
+            return;
+        }
+
+        if(parsed.isRetry()) {
+            logger.info("Retry message stanza");
+            String xml = String.format("""
+                    <message id='%s' from='%s' to='%s'>
+                        <retry xmlns='urn:xmpp:e2ee:0' id='%s'/>
+                    </message>
+                    """, id, session.getUid(), toContactId, parsed.retry());
+            registry.getByUserId(toContactId).ifPresent(s -> {
+                if(s.isAuthenticated()) s.writeXML(xml);
+            });
             return;
         }
 
@@ -347,13 +359,6 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                                      String toContactId,
                                      String type,
                                      String messageId) {
-        // Check the message keys
-        /*TODO: To  be uncomment later String identityKey = parsed.identityKey();
-        Optional<String> key = db.getIdentityKey(toContactId);
-        if(key.isPresent() &&!key.get().equals(identityKey)) {
-            sender.writeXML(String.format("<message type='INVALID_KEY' id='%s' from='%s'> </message>", messageId, toContactId));
-            return;
-        }*/
         // Build the full stanza XML to forward/store
         String stanzaXml = buildEncryptedStanza(
                 parsed.isEdited() ? parsed.replaceId() : messageId, sender.getUid(), toContactId,
@@ -393,9 +398,8 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         // Always send server-level receipt to sender
         sendServerReceipt(sender, parsed.isEdited() ? parsed.replaceId() : messageId);
 
-        // TODO: Send notification to the receiver of the message
-        /*PushNotificationService.getInstance()
-                .sendMessageNotification(toContactId, "Abdulfattah", type);*/
+        PushNotificationService.getInstance()
+                .sendMessageNotification(toContactId, messageId, sender.getUid(),parsed.msgType(), parsed.encryptedContent());
     }
 
 
@@ -550,6 +554,8 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         String roomName          = null;
         String callId            = null;
         long callDuration        = 0L;
+        long startedAt           = 0L;
+        String retry             = null;
 
         try {
             int depth = 1;
@@ -638,7 +644,8 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                         isCall = true;
                         callAction = getAttr(child, "action");
                         callId =getAttr(child, "sid");
-                        callDuration = Long.parseLong(getAttr(child,"duration"));
+                        callDuration = Long.parseLong(Objects.requireNonNull(getAttr(child, "duration")));
+                        startedAt    = Long.parseLong(Objects.requireNonNull(getAttr(child, "started-at")));
                     }
 
                     else if("sid".equals(name) && CALL_NS.equals(ns)) {
@@ -673,6 +680,9 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                         // The jingle child is empty here, the server populates it later on
                         callAction = "left";
                         isCall = true;
+                    } else if("retry".equals(name)) {
+                        logger.info("KEY CHANGE OR MIM ATTAACK");
+                        retry = getAttr(child, "id");
                     }
                 }
 
@@ -690,7 +700,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                 mimeType, replyToId,
                 receiptType, receiptId, chatState,
                 replaceId, deletedId, isCall, callAction,  roomName,
-                callId, callDuration
+                callId, callDuration, startedAt, retry
         );
     }
 
@@ -823,7 +833,9 @@ public final class EncryptedMessageHandler implements StanzaHandler {
             String callAction,
             String roomName,
             String callId,
-            long callDuration
+            long callDuration,
+            long startedAt,
+            String retry
     ) {
         boolean isReceiptOnly() {
             return receiptType != null
@@ -835,6 +847,10 @@ public final class EncryptedMessageHandler implements StanzaHandler {
             return chatState != null
                     && encryptedContent == null
                     && receiptType == null;
+        }
+
+        boolean isRetry(){
+            return retry != null && encryptedContent == null && receiptType == null;
         }
 
         boolean isEdited() {

@@ -256,7 +256,7 @@ public final class CallSignalingHandler implements StanzaHandler {
         // Always send push notification for calls (wakes up the app if the app is in the background state)
         String callerName = getDisplayName(callerId);
 
-        pushService.sendPushCallNotification(calleeId, callerName, callType, req.callId());
+        pushService.sendPushCallNotification(calleeId, callerName, callType, req.callId(), null);
 
         if (!calleeOnline) {
             logger.info("Callee offline for call " + req.callId() + " - push notification sent");

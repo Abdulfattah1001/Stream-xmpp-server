@@ -176,10 +176,7 @@ public final class IQHandler implements StanzaHandler {
                                 id='%s'>
                                 <slot xmlns='%s'>
                                 <put url='%s'>
-                                <header name='api_key'>%s</header>
-                                <header name='signature'>%s</header>
-                                <header name='timestamp'>%s</header>
-                                <header name='folder'>%s</header>
+                                <header api_key='%s' signature='%s' timestamp='%s' folder='%s'/>
                                 </put>
                                 </slot>
                                 </iq>""", session.getJid(), id, UPLOAD_SLOT,

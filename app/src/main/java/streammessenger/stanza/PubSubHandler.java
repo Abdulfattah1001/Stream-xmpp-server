@@ -72,17 +72,20 @@ public class PubSubHandler implements StanzaHandler {
         }
 
         if(p.displayName()  != null) {
-            ProfileMutation mutation = ProfileMutation.statusText(p.displayName());
+            logger.info("Updating Display name");
+            ProfileMutation mutation = ProfileMutation.displayName(p.displayName());
             try {
                 UpdateService updateService = syncNode.getProfileUpdateService();
                 UpdateService.UpdateResult result = updateService.update(session.getUid(), null, mutation);
+                logger.info("Update result is: "+result.profile().displayName());
             } catch (SQLException e) {
                 logger.info("Error occurred updating user display status: "+e.getMessage());
             }
         }
 
         if(p.avatarUrl() != null) {
-            ProfileMutation mutation = ProfileMutation.statusText(p.avatarUrl());
+            logger.info("Updating avatar url: ");
+            ProfileMutation mutation = ProfileMutation.avatarUrl(p.avatarUrl());
             try {
                 UpdateService updateService = syncNode.getProfileUpdateService();
                 UpdateService.UpdateResult result = updateService.update(session.getUid(), null, mutation);
@@ -107,7 +110,7 @@ public class PubSubHandler implements StanzaHandler {
                     if("profile-get".equals(name)) {
                         String uid = getAttr(se, "user");
                         int have = Integer.parseInt(Objects.requireNonNull(getAttr(se, "have")));
-                        logger.info("The version have is: "+have);
+                        logger.info("The version the user have is: "+have);
                         Profile profile = syncNode.getProfileUpdateService().fetchProfile(uid);
                         // If the version fetched is less than or equal to the client
                         // version, then the server is behind, so no get is done
@@ -126,6 +129,7 @@ public class PubSubHandler implements StanzaHandler {
                                             <avatar-url>%s</avatar-url>
                                         </profile>
                                     </profiles>
+                                </iq>
                                 """, UUID.randomUUID(), "urn:xmpp:profile-sync:1",
                                     profile.userId(), profile.version(), System.currentTimeMillis(),
                                     profile.statusText(), profile.displayName(), profile.username(),
@@ -162,7 +166,7 @@ public class PubSubHandler implements StanzaHandler {
                     }*/
                 }
             }catch(SQLException exception){
-                logger.info("Exceptioin occured: handleGet "+exception.getMessage());
+                logger.info("Exception occurred: handleGet "+exception.getMessage());
             }
 
             if(event.isEndElement() && event.asEndElement().getName().getLocalPart().equals("iq")) {

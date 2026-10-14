@@ -9,7 +9,7 @@ import java.util.Optional;
 import streammessenger.roster.Jdbc;
 
 public final class ProfileStore {
-    private static final String COLS = "user_id, version, display_name, avatar_url, display_status, metadata, updated_at";
+    private static final String COLS = "user_id, username, version, display_name, avatar_url, display_status, metadata, updated_at";
     private static final String SELECT = "SELECT " + COLS + " FROM users WHERE user_id = ?";
     private static final String SELECT_FOR_UPDATE = SELECT + " FOR UPDATE";
     private static final String INSERT = "INSERT INTO users (" + COLS + ") VALUES VALUES (?, ?, ?, ?, ?, ?, ?)";
@@ -51,8 +51,8 @@ public final class ProfileStore {
     }
 
     private Profile read(ResultSet rs)  throws SQLException {
-        return new Profile(rs.getString(1), "", rs.getLong(2), rs.getString(3), rs.getString(4), rs.getString(5),
-                MetadataCodec.decode(rs.getString(6)), Jdbc.instant(rs.getTimestamp(7)));
+        return new Profile(rs.getString(1), rs.getString(2), rs.getLong(3), rs.getString(4), rs.getString(5), rs.getString(6),
+                MetadataCodec.decode(rs.getString(7)), Jdbc.instant(rs.getTimestamp(8)));
     }
 
     public Optional<Profile> lockForUpdate(Connection c, String userId) throws  SQLException {

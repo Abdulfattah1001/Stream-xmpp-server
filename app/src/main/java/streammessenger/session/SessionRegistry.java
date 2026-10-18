@@ -98,8 +98,8 @@ public final class SessionRegistry {
                 + " totalResourcesForContact=" + contactIdsToSessionIds.get(contactId).size());
     }
 
-    public void bindAuthenticatedSession(String contactId, Session session, Set<String> contacts) {
-        logger.info("Using the latest bindAuthenticatedSession method");
+    public void bindAuthenticatedSessionLegacy(String contactId, Session session, Set<String> contacts) {
+
         contactIdsToSessionIds.compute(contactId, (k, existingUids) -> {
             Set<String> sessionIds = existingUids != null
                     ? existingUids
@@ -125,6 +125,47 @@ public final class SessionRegistry {
         logger.info("Session bound: contactId=" + contactId
                 + " sessionId=" + session.getSessionId()
                 + " totalResourcesForContact=" + contactIdsToSessionIds.get(contactId).size());
+    }
+
+    public void bindAuthenticatedSession(String contactId, Session session,  Set<String> contacts) {
+        String userId = session.getUid();
+        if(userId != null) {
+            Set<String> activeSessions = userIdsToSessionIds.get(userId);
+            if(activeSessions !=  null && !activeSessions.isEmpty()) {
+                for(String old : activeSessions) {
+                    Session oldSession = bySessionId.get(old);
+                    if(oldSession != null) {
+                        logger.info("Kicking previous ghost/duplicate session: " + old);
+                        oldSession.writeXML("<stream:error><conflict xmlns='urn:ietf:params:xml:ns:xmpp-streams'/></stream:error>");
+                        oldSession.closeQuietly(); // Instantly close the TCP socket
+                        remove(oldSession);            // Wipe from all hashmaps
+                    }
+                }
+            }
+
+            contactIdsToSessionIds.compute(contactId, (k, existingUids) -> {
+                Set<String> sessionIds = existingUids != null
+                        ? existingUids
+                        : ConcurrentHashMap.newKeySet();
+                sessionIds.add(session.getSessionId());
+                return sessionIds;
+            });
+
+            userIdsToSessionIds.compute(userId, (k, existingUids) -> {
+                Set<String> sessionIds = existingUids != null ? existingUids : ConcurrentHashMap.newKeySet();
+                sessionIds.add(session.getSessionId());
+                return sessionIds;
+            });
+
+            byUserIds.compute(userId, (k, set) -> {if(set == null)  set = ConcurrentHashMap.newKeySet();set.add(session);return set; });
+
+            register(session, contacts);
+
+            logger.info("Session bound: contactId=" + contactId
+                    + " sessionId=" + session.getSessionId()
+                    + " userId= " +  session.getUid()
+                    + " totalResourcesForContact=" + contactIdsToSessionIds.get(contactId).size());
+        }
     }
 
     private void register(Session session, Set<String> contacts) {
@@ -256,20 +297,20 @@ public final class SessionRegistry {
         return bySessionId.values().stream()
                 .filter(Session::isAuthenticated)
                 .filter(session -> userId.equalsIgnoreCase(session.getUid()))
-                .max(Comparator.comparingLong(Session::getLastActivity));
+                .max(Comparator.comparingLong(Session::getLastActivity)); // Fetch the recent one among the sessions
     }
 
     /**
      * Returns ALL active sessions for a given userId (uid).
      */
-    /*public List<Session> getSessionsByUserId(String userId) {
+    public List<Session> getSessionsByUserIdLegacy(String userId) {
         if (userId == null || userId.isBlank()) return Collections.emptyList();
 
         return bySessionId.values().stream()
                 .filter(Session::isAuthenticated)
                 .filter(session -> userId.equalsIgnoreCase(session.getUid()))
                 .collect(Collectors.toList());
-    }*/
+    }
 
     /**
      * Returns the specific session for a full JID (user@domain/resource).

@@ -448,7 +448,8 @@ public class Server {
     private void configureSocket(Socket socket) throws IOException {
         socket.setKeepAlive(true);
         //socket.setSoTimeout(90_000);   // 90s read timeout
-        socket.setSoTimeout(35_000);
+        //socket.setSoTimeout(35_000);
+        socket.setSoTimeout(360_000);
         socket.setTcpNoDelay(true);    // No Nagle - XMPP is latency sensitive
         socket.setReceiveBufferSize(8192);
         socket.setSendBufferSize(8192);
@@ -472,6 +473,7 @@ public class Server {
         try {
             OutputStreamWriter w = new OutputStreamWriter(
                     socket.getOutputStream(), StandardCharsets.UTF_8);
+            logger.info("Resource constraint");
             w.write(
                     "<?xml version='1.0'?>" +
                             "<stream:stream " +

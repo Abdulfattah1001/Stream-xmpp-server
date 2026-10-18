@@ -135,30 +135,6 @@ public final class ConnectionHandler implements Runnable {
             }
         }
     }
-    private void runConnectionLifecycleLegacy(Session session) {
-        try {
-            // Phase 1: Plain stream - expect STARTTLS
-            session.setSessionState(SessionState.STREAM_OPENED);
-            processStream(session);
-
-        } catch (StartTLSException e) {
-            // Phase 2: TLS upgrade
-            SSLSocket sslSocket = performTLSUpgrade(session);
-            if (sslSocket == null) return; // Upgrade failed - cleanup will handle it during the routine cleanup
-
-            // Phase 3: TLS stream - expect SASL auth then stanza exchange
-            try {
-                processStream(session);
-            } catch (StartTLSException nested) {
-                // STARTTLS inside a TLS stream is a protocol error
-                logger.warning("Nested STARTTLS attempt sessionId=" + sessionId);
-                session.writeStreamError(
-                    StreamException.Condition.POLICY_VIOLATION,
-                    "STARTTLS already negotiated"
-                );
-            }
-        }
-    }
 
     /**
      * Runs one complete XML stream from open to close.
@@ -185,11 +161,27 @@ public final class ConnectionHandler implements Runnable {
             );
 
         } catch (XMLStreamException e) {
-            logger.warning("XML parse error sessionId=" + sessionId + ": " + e.getMessage());
-            session.writeStreamError(
-                StreamException.Condition.NOT_WELL_FORMED,
-                "XML parse error"
-            );
+
+            Throwable cause = e.getCause();
+
+            // 1. Detect Woodstox IO Wrappers and actual Socket Timeouts
+            if (cause instanceof java.net.SocketTimeoutException ||
+                    cause instanceof java.io.IOException ||
+                    e.getClass().getSimpleName().equals("WstxIOException") ||
+                    (e.getMessage() != null && e.getMessage().contains("Read timed out"))) {
+
+                logger.info("Socket timeout/IO failure for sessionId=" + sessionId + " (client idle or dropped). Closing gracefully.");
+                // Do NOT write a stream error. The network connection is dead or dying.
+                // Just let the finally block clean up the session.
+
+            } else {
+                // 2. This is a true XML syntax error (e.g., actual malformed tags)
+                logger.warning("XML parse error sessionId=" + sessionId + ": " + e.getMessage());
+                session.writeStreamError(
+                        StreamException.Condition.NOT_WELL_FORMED,
+                        "XML parse error"
+                );
+            }
 
         } catch (IOException e) {
             // Client disconnected - not an error, just clean up
@@ -236,29 +228,6 @@ public final class ConnectionHandler implements Runnable {
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
-
-    /**
-     * Returns the appropriate InputStream for the current session state.
-     * After STARTTLS: read from SSLSocket.
-     * Before STARTTLS: read from plain socket.
-     */
-    private InputStream resolveInputStreamLegacy(Session session) {
-        try {
-            if (session.getSessionState() == SessionState.STARTTLS_NEGOTIATED
-                    || session.getSessionState() == SessionState.AUTHENTICATED) {
-                SSLSocket ssl = session.getSSLSocket();
-                if (ssl != null && !ssl.isClosed()) {
-                    return ssl.getInputStream();
-                }
-            }
-            if (!socket.isClosed()) {
-                return socket.getInputStream();
-            }
-        } catch (IOException e) {
-            logger.warning("Cannot get InputStream for session=" + sessionId + ": " + e.getMessage());
-        }
-        return null;
-    }
 
     /**
      * Returns the appropriate InputStream for the current session state.

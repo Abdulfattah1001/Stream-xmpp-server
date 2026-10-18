@@ -101,6 +101,7 @@ public final class IQHandler implements StanzaHandler {
 
         if (child == null) {
             // Empty IQ - send error
+            logger.info("feature-not-implemented: cancel");
             sendError(session, id, "feature-not-implemented", "cancel");
             return;
         }

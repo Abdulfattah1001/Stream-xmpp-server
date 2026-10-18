@@ -221,7 +221,7 @@ public final class CallSignalingHandler implements StanzaHandler {
         createCallRecord(req.callId(), callerId, calleeId, callType);
 
         // Acknowledge to caller
-        // The callee device is ringing
+        // The callee device is ringing, how
         callerSession.writeXML(String.format(
             "<iq type='result' id='%s'>" +
             "<call xmlns='%s' action='ringing'>" +
@@ -304,6 +304,7 @@ public final class CallSignalingHandler implements StanzaHandler {
                     }
                 }
             }
+
         }, RING_TIMEOUT_MS, TimeUnit.MILLISECONDS);
 
         ringTimeouts.put(req.callId(), timeout);
@@ -548,7 +549,7 @@ public final class CallSignalingHandler implements StanzaHandler {
                 : 0;
         int durationSeconds = (int) (durationMs / 1000);
 
-        logger.info("Calls duratioin is: "+durationSeconds);
+        logger.info("Calls duration is: "+durationSeconds);
 
         // Update DB
         updateCallEnded(req.callId(), durationSeconds);

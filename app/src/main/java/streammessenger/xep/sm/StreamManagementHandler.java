@@ -169,6 +169,7 @@ public final class StreamManagementHandler {
      * Those stanzas will NOT be retransmitted on reconnect.
      */
     public void handleAck(StartElement element, Session session) {
+        logger.info("Handling ack from the client...");
         if (!session.hasStreamManagement()) return;
 
         Attribute hAttr = element.getAttributeByName(new QName("h"));
@@ -292,7 +293,6 @@ public final class StreamManagementHandler {
         ));
 
         for (UnackedStanza stanza : toRetransmit) {
-            logger.info("Transmitting: "+stanza.xml());
             newSession.writeXML(stanza.xml());
         }
 

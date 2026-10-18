@@ -2,6 +2,7 @@ package streammessenger.stanza;
 
 
 import java.sql.Connection;
+import java.sql.Timestamp;
 import java.util.UUID;
 import java.util.logging.Logger;
 
@@ -245,7 +246,7 @@ public final class ResourceBindHandler implements StanzaHandler {
                     "<message id='%s' from='%s' to='%s' type='chat'>" +
                             "<encrypted xmlns='%s' msg_type='chat' iv='11d3t3g'>%s</encrypted>" +
                             "<request xmlns='%s'/>" +
-                            "<delay xmlns='urn:xmpp:delay' from='%s' stamp='%s'/>" +
+                            "<delay xmlns='urn:xmpp:delay' from='%s' stamp='%d'/>" +
                             "</message>",
                     escapeXml(msg.messageId()),
                     escapeXml(msg.fromJid()),
@@ -254,7 +255,8 @@ public final class ResourceBindHandler implements StanzaHandler {
                     escapeXml(msg.body()),
                     RECEIPTS_NS,
                     escapeXml(extractDomain(contactId)),
-                    timestamp
+                    //timestamp
+                    formatTimestampAsLog(msg.createdAt())
             );
 
             boolean sent = session.writeXML(stanza);
@@ -411,6 +413,11 @@ public final class ResourceBindHandler implements StanzaHandler {
         return new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'") {{
             setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
         }}.format(ts);
+    }
+
+    private long formatTimestampAsLog(Timestamp ts) {
+        if(ts == null) return System.currentTimeMillis();
+        return ts.toInstant().toEpochMilli();
     }
 
     private String extractDomain(String jid) {

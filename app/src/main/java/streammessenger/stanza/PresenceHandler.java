@@ -77,6 +77,20 @@ public final class PresenceHandler implements StanzaHandler {
         //TODO: serverContext.getSenderKeyManager().deliverMissedRotations(session, session.getContactId());
     }
 
+    private void presence(Session session, String uid, String iqId) {
+        boolean isOnline = registry.isOnline(uid);
+
+        long lastSeen = db.getUserLastSeen(uid).getAsLong();
+
+        String xml = String.format("""
+                    <iq type='result' id='%s'>
+                        <presence status='%s' last_seen='%d'/>
+                    </iq>
+                    """,  iqId, isOnline ? "online"  : "offline", lastSeen);
+
+        session.writeXML(xml);
+    }
+
     /**
      * After resource binding, deliver everything that was held for this user:
      *  1. Offline messages (stored while they were logged out)

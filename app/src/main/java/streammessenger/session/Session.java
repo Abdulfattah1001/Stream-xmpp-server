@@ -21,7 +21,7 @@ import streammessenger.xep.sm.StreamManagementState;
 
 
 /*
-  @author abdulfattah
+ * @author abdulfattah
  * For the context such as not to forget, @abdulfattah too dey forget,
  * the uid -> session_id and not user_id
  * contactId is unique among users but can be change so, it
@@ -171,7 +171,6 @@ public class Session {
             // If SM is active and this looks like a stanza (not a SM control frame),
             // add to unacked queue before sending
             if (smState != null && smState.isEnabled() && isStanza(xml)) {
-                logger.info("Tracking outbound stanza: "+xml);
                 smState.trackOutbound(xml);
             }
 
@@ -222,6 +221,7 @@ public class Session {
                         state.compareAndSet(SessionState.STARTTLS_NEGOTIATED, SessionState.CLOSING);
 
         if (transitioned) {
+            logger.info("Closing gracefully");
             writeXML("</stream:stream>");
         }
         closeQuietly();
@@ -317,8 +317,8 @@ public class Session {
             writeXML("<r xmlns='urn:xmpp:sm:3'/>");
             logger.info("Sent <r/>");
         }*/
-
         writeXML("<r xmlns='urn:xmpp:sm:3'/>");
+        logger.info("sent <r/>");
     }
     /**
      * Returns the number of stanzas received from the client since SM was enabled.
@@ -532,5 +532,7 @@ public class Session {
                 existingState.getInboundCount(),
                 existingState.getUnackedCount()
         ));
+
+        startStreamManagement();
     }
 }

@@ -12,6 +12,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.logging.Logger;
 
@@ -313,7 +314,7 @@ public final class DatabaseManager {
         }
     }
 
-    public Optional<String> getUserLastSeen(String userId) {
+    public OptionalLong getUserLastSeen(String userId) {
         String sql = "SELECT last_seen FROM users WHERE user_id = ? LIMIT 1";
 
         try (Connection conn = pool.getConnection();
@@ -328,7 +329,9 @@ public final class DatabaseManager {
                     Timestamp timestamp = rs.getTimestamp("last_seen");
 
                     if (timestamp != null) {
-                        return Optional.of(timestamp.toInstant().toString());
+                        logger.info("User last seen is: "+timestamp.toInstant().toEpochMilli());
+                        return OptionalLong.of(timestamp.toInstant().toEpochMilli());
+                        //return Optional.of(timestamp.toInstant().toString());
                     }
                 }
             }
@@ -337,7 +340,7 @@ public final class DatabaseManager {
             logger.warning("getUserLastSeen error: " + e.getMessage());
         }
 
-        return Optional.empty();
+        return OptionalLong.empty();
     }
 
     private UserRecord getUserByPhoneHash(String phoneHash) {

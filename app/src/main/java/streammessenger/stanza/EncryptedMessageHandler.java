@@ -6,18 +6,16 @@ import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.events.Attribute;
 import javax.xml.stream.events.StartElement;
 import javax.xml.stream.events.XMLEvent;
-
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
 
-import streammessenger.call.CallSignalingHandler;
 import streammessenger.db.DatabaseManager;
 import streammessenger.metrics.ServerMetrics;
 import streammessenger.push.PushNotificationService;
@@ -234,96 +232,16 @@ public final class EncryptedMessageHandler implements StanzaHandler {
             registry.getByUserId(toContactId).ifPresent(s -> {
                 if(s.isAuthenticated()) s.writeXML(stanza);
             });
-            logger.info("Delete message sent");
             return;
         }
 
+
         if(parsed.isCallType()) {
-            String stanza = "";
-            String callId = UUID.randomUUID().toString();
-
-            switch (parsed.callAction()) {
-                case "invite" ->    {
-                    logger.info("Call initiate sessionId is: "+parsed.callId());
-                    stanza = String.format("""
-                            <message type='chat' from='%s' id='%s'>
-                                <invite xmlns='urn:xmpp:call-invites:0'>
-                                    <room-name>%s</room-name>
-                                    <sid>%s</sid>
-                                </invite>
-                            </message>
-                            """,  session.getUid(), callId,
-                            parsed.roomName(), parsed.callId());
-                }
-                case "ringing" ->   {
-                    logger.info("Call ringing sessionId is: "+parsed.callId());
-                    stanza = String.format("""
-                            <message type='chat' from='%s' id='%s'>
-                                <ringing xmlns='urn:xmpp:call-invites:0'>
-                                    <sid>%s</sid>
-                                </ringing>
-                            </message>
-                            """,  session.getUid(), callId,
-                            parsed.callId());
-                }
-                case "accept" ->    {
-                    logger.info("Call accept sessionId is: "+parsed.callId());
-                    stanza = String.format("""
-                            <message type='chat' from='%s' id='%s'>
-                                <accept xmlns='urn:xmpp:call-invites:0'>
-                                    <sid>%s</sid>
-                                </accept>
-                            </message>
-                            """,  session.getUid(), callId,
-                            parsed.callId());
-                }
-                case "reject"   ->  {
-                    stanza = String.format("""
-                            <message type='chat' from='%s' id='%s'>
-                                <reject xmlns='urn:xmpp:call-invites:0'>
-                                    <sid>%s</sid>
-                                </reject>
-                            </message>
-                            """,  session.getUid(), callId,
-                            parsed.callId());
-                }
-                case "left"     ->  {
-                    stanza = String.format("""
-                            <message type='chat' from='%s' id='%s'>
-                                <left xmlns='urn:xmpp:call-invites:0'>
-                                    <sid>%s</sid>
-                                </left>
-                            </message>
-                            """,  session.getUid(), callId,
-                            parsed.callId());
-                }
-
-                case "ended" -> {
-                    logger.info("Routing call ended stanza ....");
-                    stanza = String.format("""
-                            <message type='chat' from='%s' to='%s' id='%s'>
-                                <call xmlns='urn:xmpp:call:1' sid='%s' action='ended' media='video' duration='%d' started-at='%d'/>
-                            </message>
-                            """, session.getUid(), toContactId, callId,  parsed.callId(), parsed.callDuration(), parsed.startedAt());
-                }
-            }
-
-            String xml = stanza;
-
-
-            registry.getByUserId(toContactId).ifPresent(s -> {
-                if(s.isAuthenticated()) s.writeXML(xml);
-            });
-
-            if("invite".equals(parsed.callAction())) {
-                PushNotificationService.getInstance()
-                        .sendPushCallNotification(toContactId, parsed.roomName(), "video", parsed.callId(), session.getUid());
-            }
+            handelCalls(parsed, id, session, toContactId);
             return;
         }
 
         if(parsed.isRetry()) {
-            logger.info("Retry message stanza");
             String xml = String.format("""
                     <message id='%s' from='%s' to='%s'>
                         <retry xmlns='urn:xmpp:e2ee:0' id='%s'/>
@@ -343,6 +261,205 @@ public final class EncryptedMessageHandler implements StanzaHandler {
 
         // Route or store the encrypted message
         routeOrStoreMessage(parsed, session, toContactId, type, id);
+    }
+
+    private void handelCalls(ParsedMessage parsed, String id, Session caller, String toContactId) {
+        String action = parsed.callAction();
+
+        switch (action){
+            case "invite" -> handleCanInvite(parsed, id, caller, toContactId);
+
+            case "ringing" -> handleRinging(parsed, id, caller, toContactId);
+
+            case "ended" -> handleEnded(parsed, id, caller, toContactId);
+
+            case "accept" -> handleCallAccept(parsed, id, caller, toContactId);
+        }
+    }
+
+    private void handleCanInvite(ParsedMessage parsed, String messageId, Session callerSession, String toContactId) {
+        String callerId = callerSession.getUid();
+        String roomName = parsed.roomName();
+        String sid = parsed.callId();
+        if(isInActiveCall(callerId)) {
+            logger.info("Already in a call");
+            String xml = """
+                    <message type='chat'>
+                        <call xmlns='urn:xmpp:call-invites'>
+                            <error>
+                                <reason>You are already in a call</reason>
+                            </error>
+                        </call>
+                    </message>
+                    """;
+            callerSession.writeXML(xml);
+            return;
+        }
+
+        CallState state = new CallState(
+                sid, callerId,
+                callerSession.getContactId(),
+                toContactId, "",
+                "video",
+                System.currentTimeMillis()
+        );
+
+        activeCalls.put(sid, state);
+
+        // TODO: Creates an entry for the call in the Database
+        String inviteStanza = String.format("""
+                <message type='chat' from='%s' id='%s'>
+                    <invite xmlns='urn:xmpp:call-invites:0'>
+                        <room-name>%s</room-name>
+                        <sid>%s</sid>
+                    </invite>
+                </message>
+                """, callerId, messageId, roomName, sid);
+        boolean calleeOnline = registry.getByUserId(toContactId)
+                .filter(Session::isAuthenticated)
+                .map(s -> s.writeXML(inviteStanza))
+                .orElse(false);
+
+        PushNotificationService.getInstance()
+                .sendPushCallNotification(toContactId, parsed.roomName(), "video", parsed.callId(), callerId);
+
+        ScheduledFuture<?> timeout = scheduler.schedule(() -> {
+            CallState cs = activeCalls.remove(sid);
+            if(cs != null && "ringing".equals(cs.state)) {
+                registry.getByUserId(callerId)
+                        .filter(Session::isAuthenticated)
+                        .ifPresent(s -> s.writeXML(""));
+
+                // TODO: Updates DB for the callee till they come online
+                logger.info("Call missed (timeout): "+sid);
+
+                boolean delivered = false;
+                Optional<Session> callee = registry.getByUserId(toContactId);
+                if(callee.isPresent() && callee.get().isAuthenticated()) {
+                    delivered = callee.get().writeXML(String.format("""
+                            <message type='chat' from='%s' id='%s'>
+                                <call xmlns='urn:xmpp:call:0' status='MISSED'>
+                                    <sid>%s</sid>
+                                </call>
+                            </message>
+                            """,  toContactId, messageId,
+                            parsed.callId()));
+
+                    logger.info("Notifying the caller of missed call");
+                    if(!delivered)  {
+                        logger.info("Storing the callee missed call information....");
+                    }
+                }
+            }
+        }, 10_000, TimeUnit.MILLISECONDS);
+
+        ringTimeout.put(sid, timeout);
+
+        PushNotificationService.getInstance()
+                .sendPushCallNotification(toContactId, parsed.roomName(), "video", parsed.callId(), callerSession.getUid());
+
+        logger.info("Call initiated: SID: " + sid);
+    }
+
+    private void handleRinging(ParsedMessage parsed, String messageId, Session calleeSession, String toContactId) {
+        String stanza = String.format("""
+                            <message type='chat' from='%s' id='%s'>
+                                <ringing xmlns='urn:xmpp:call-invites:0'>
+                                    <sid>%s</sid>
+                                </ringing>
+                            </message>
+                            """,  calleeSession.getUid(), messageId,
+                parsed.callId());
+
+        registry.getByUserId(toContactId)
+                .filter(Session::isAuthenticated)
+                .ifPresent(s -> s.writeXML(stanza));
+
+        logger.info("Routing ringing stanza to the caller ...");
+    }
+
+    private void handleCallAccept(ParsedMessage parsed,  String messageId,  Session calleeSession, String toContactId) {
+        String sid = parsed.callId();
+
+        CallState state = activeCalls.get(sid);
+
+        if(state == null) {
+            logger.info("Call is not found");
+            return;
+        }
+
+        ScheduledFuture<?> timeout = ringTimeout.remove(sid);
+
+        if(timeout != null) timeout.cancel(false);
+
+        activeCalls.put(sid, state.withState("active"));
+
+        // TODO: Updates the call database entries into active
+
+        logger.info("Call answer/accept");
+
+        String stanza =  String.format("""
+                            <message type='chat' from='%s' id='%s'>
+                                <accept xmlns='urn:xmpp:call-invites:0'>
+                                    <sid>%s</sid>
+                                </accept>
+                            </message>
+                            """,  calleeSession.getUid(), messageId, sid);
+        registry.getByUserId(toContactId)
+                .filter(Session::isAuthenticated)
+                .ifPresent(s -> s.writeXML(stanza));
+
+    }
+
+    private void handleEnded(ParsedMessage parsed,  String messageId, Session initiator, String toContactId) {
+
+        logger.info("Handling call ended state");
+
+        CallState state = activeCalls.remove(parsed.callId());
+
+        logger.info("Determining the initiator of the call end action");
+
+        ScheduledFuture<?> timeout = ringTimeout.remove(parsed.callId());
+        if(timeout != null) timeout.cancel(false);
+
+        long durationMs = state != null
+                ? System.currentTimeMillis() - state.startedAt()
+                : 0;
+
+        int durationSeconds = (int) (durationMs / 1000);
+        // TODO: Updates the DB record
+
+        logger.info("Call duration is: "+durationSeconds);
+
+        String i = initiator.getUid();
+        String callerId = state.callerId();
+
+        if(i.equals(callerId)) {
+            logger.info("The caller ended the call");
+        }else {
+            logger.info("The callee ended the call");
+        }
+
+        String stanza =  String.format("""
+                            <message type='chat' from='%s' to='%s' id='%s'>
+                                <call xmlns='urn:xmpp:call:1' calleeId='%s' callerId='%s' sid='%s' action='ended' media='video' duration='%d' started-at='%d' status='COMPLETED'/>
+                            </message>
+                            """,
+                state.callerId(), // This way the client can render them as either incoming or outgoing based on the sender uiid and the local uid
+                state.calleeId(),
+                state.calleeId(), state.callerId(),
+                messageId, // This way, if the client receives the initiate stanza before accepting the call, the same message would be updated later
+                parsed.callId(),
+                durationMs,
+                state.startedAt());
+        // Send to all participant
+        registry.getByUserId(state.callerId())
+                .filter(Session::isAuthenticated)
+                .ifPresent(s -> s.writeXML(stanza));
+
+        registry.getByUserId(state.calleeId())
+                .filter(Session::isAuthenticated)
+                .ifPresent(s -> s.writeXML(stanza));
     }
 
     // =========================================================================
@@ -372,6 +489,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
 
         if (recipientSession.isPresent() && recipientSession.get().isAuthenticated()) {
             delivered = recipientSession.get().writeXML(stanzaXml);
+            logger.info("Sending to the receiver: "+delivered);
         }
 
         if (delivered) {
@@ -391,6 +509,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                 metrics.messageStoredOffline();
             } else {
                 // Recipient doesn't exist
+                logger.info("Receipient doesn't exist");
                 sendItemNotFoundError(sender, messageId, toContactId);
                 return;
             }
@@ -411,6 +530,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
     private void routeReceipt(ParsedMessage parsed,
                               Session sender,
                               String toContactId) {
+        logger.info("Sending chat receipt: " + parsed.receiptType());
         String receiptXml = String.format(
                 "<message id='%s' from='%s' to='%s'>" +
                         "<%s xmlns='%s' id='%s'/>" +
@@ -422,12 +542,10 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                 RECEIPTS_NS,
                 escapeXml(parsed.receiptId())
         );
-        registry.getByUserId(toContactId).ifPresentOrElse(s ->{
-            if(s.isAuthenticated()) {
-                boolean sent = s.writeXML(receiptXml);
-                if(!sent) {
-                    messageRepository.insertReceipt(sender.getUid(), toContactId, parsed.receiptId(), parsed.receiptType());
-                }
+        registry.getByUserId(toContactId).filter(Session::isAuthenticated).ifPresentOrElse(s ->{
+            boolean sent = s.writeXML(receiptXml);
+            if(!sent) {
+                messageRepository.insertReceipt(sender.getUid(), toContactId, parsed.receiptId(), parsed.receiptType());
             }
         }, () -> messageRepository.insertReceipt(sender.getUid(), toContactId, parsed.receiptId(), parsed.receiptType()));
     }
@@ -516,7 +634,6 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         sb.append(String.format(
                 "<request xmlns='%s'/>", RECEIPTS_NS));
         sb.append("</message>");
-        logger.info("End of message stanza: "+sb);
         return sb.toString();
     }
 
@@ -861,46 +978,6 @@ public final class EncryptedMessageHandler implements StanzaHandler {
     }
 
 
-    /**
-     * Represents a peeked-at child element of a Message stanza.
-     * Carries enough information to route the IQ without fully consuming it.
-     */
-    private record MessageChild(String localName, String namespace) {
-
-        /**
-         * Returns a reader that replays this child element.
-         * Used when we need to pass the full IQ body to a sub-handler.
-         * In practice we pass the live reader since we only peeked.
-         */
-        XMLEventReader replayReader(XMLEventReader original) {
-            return original;
-        }
-    }
-
-    private MessageChild peekChild(XMLEventReader reader) {
-        try{
-            while(reader.hasNext()) {
-                XMLEvent event = reader.peek();
-
-                if(event.isStartElement()) {
-                    StartElement child = event.asStartElement();
-                    String ns = child.getName().getNamespaceURI();
-                    String name = child.getName().getLocalPart();
-
-                    return new MessageChild(name, ns);
-                }
-
-                if(event.isEndElement()) return null;
-                reader.nextEvent();
-            }
-        }catch(XMLStreamException exception) {
-            logger.warning("Error peeking Message child: " + exception.getMessage());
-        }
-
-        return null;
-    }
-
-
     private record CallState(
             String callId,
             String callerId,
@@ -917,11 +994,9 @@ public final class EncryptedMessageHandler implements StanzaHandler {
             this(callId, callerId, callerJid, calleeId, calleeJid,
                     callType, startedAt, "ringing");
         }
-
         CallState withState(String newState) {
             return new CallState(callId, callerId, callerJid,
                     calleeId, calleeJid, callType, startedAt, newState);
         }
     }
-
 }

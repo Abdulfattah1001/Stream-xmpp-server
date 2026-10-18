@@ -2,7 +2,7 @@ package streammessenger.session;
 
 /**
  * Represents the lifecycle state of an XMPP session.
- *
+ * <p>
  * State transitions:
  * INITIAL -> STREAM_OPENED -> STARTTLS_NEGOTIATED -> AUTHENTICATING -> AUTHENTICATED -> CLOSED
  */

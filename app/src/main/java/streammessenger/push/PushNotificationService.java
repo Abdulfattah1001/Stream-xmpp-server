@@ -1,5 +1,6 @@
 package streammessenger.push;
 
+
 import javax.net.ssl.HttpsURLConnection;
 import java.io.*;
 import java.net.URL;
@@ -493,7 +494,6 @@ public final class PushNotificationService {
 
     private PrivateKey loadPrivateKey(String pem)
             throws Exception {
-
         String content = pem
                 .replace("***PRIVATE KEY REMOVED***", "")
                 .replace("\\n", "")

@@ -6,11 +6,17 @@ import javax.xml.stream.XMLEventReader;
 import javax.xml.stream.events.Attribute;
 import javax.xml.stream.events.StartElement;
 import java.security.SecureRandom;
+import java.sql.SQLException;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.*;
 import java.util.logging.Logger;
 
+import streammessenger.security.DeliveryService;
+import streammessenger.service.PresenceService;
 import streammessenger.session.Session;
 import streammessenger.session.SessionRegistry;
 import streammessenger.session.SessionState;
@@ -85,6 +91,8 @@ public final class StreamManagementHandler {
             new ConcurrentHashMap<>();
 
     private final SessionRegistry registry;
+    private final DeliveryService delivery;
+    private final PresenceService presence;
 
     private final ScheduledExecutorService cleaner =
             Executors.newSingleThreadScheduledExecutor(r -> {
@@ -93,8 +101,8 @@ public final class StreamManagementHandler {
                 return t;
             });
 
-    public StreamManagementHandler(SessionRegistry registry) {
-        this.registry = registry;
+    public StreamManagementHandler(SessionRegistry registry, DeliveryService delivery, PresenceService presence) {
+        this.registry = registry; this.delivery = delivery; this.presence = presence;
         // Clean expired SM states every 2 minutes
         cleaner.scheduleAtFixedRate(
                 this::cleanExpiredStates, 2, 2, TimeUnit.MINUTES);
@@ -114,7 +122,7 @@ public final class StreamManagementHandler {
      * The smId is the client's key for future resumption.
      * Client stores it alongside the session token.
      */
-    public void handleEnable(StartElement element, Session session) {
+    public void handleEnable1(StartElement element, Session session) {
         if (!session.isAuthenticated()) {
             session.writeXML(buildFailed("not-authorized"));
             return;
@@ -132,15 +140,62 @@ public final class StreamManagementHandler {
 
         String smId = generateSmId();
         session.enableStreamManagement(smId, resumable);
-        logger.info("The stream id generated is: "+smId);
+        discardLimboFor(session.getUid(), session.getResource());   // full auth supersedes old SM state
+        session.setActivationHook((s) -> {
+            delivery.arm(s);
+            presence.onUserOnline(s);
+        });
+        session.setReady(true);
 
         session.writeXML(String.format(
             "<enabled xmlns='%s' id='%s' resume='%s'/>",
             SM_NS, smId, resumable
         ));
 
-        logger.info("SM enabled uid=" + session.getSessionId()
+        logger.info("SM enabled sessionId=" + session.getSessionId()
+                + " uid=" + session.getUid()
                 + " smId=" + smId + " resumable=" + resumable);
+    }
+
+    public void handleEnable(StartElement element, Session session) {
+        if (!session.isAuthenticated()) {
+            session.writeXML(buildFailed("not-authorized"));
+            return;
+        }
+
+        if (session.hasStreamManagement()) { // Stream management enabled previously
+            session.writeXML(buildFailed("unexpected-request"));
+            return;
+        }
+
+        Attribute resumeAttr = element.getAttributeByName(new QName("resume"));
+        boolean resumable = resumeAttr == null || "true".equalsIgnoreCase(resumeAttr.getValue());
+
+        String smId = generateSmId();
+        session.enableStreamManagement(smId, resumable);
+        discardLimboFor(session.getUid(), session.getResource());
+
+        // 1. Attach the activation hook FIRST so it exists when setReady is called
+        session.setActivationHook((s) -> {
+            delivery.arm(s);
+            presence.onUserOnline(s);
+            //offlineNotifier.onUserConnected(s.getUserId())
+        });
+
+
+        // 2. Write the <enabled/> response to the client BEFORE sending stanzas
+        session.writeXML(String.format(
+                "<enabled xmlns='%s' id='%s' resume='%s'/>",
+                SM_NS, smId, resumable
+        ));
+
+        logger.info("SM enabled sessionId=" + session.getSessionId()
+                + " uid=" + session.getUid()
+                + " smId=" + smId + " resumable=" + resumable);
+
+        // 3. Mark ready LAST -> calls onClientActive() -> executes the activation hook!
+        session.setReady(true);
+        session.onClientActive();
     }
 
     /**
@@ -161,6 +216,19 @@ public final class StreamManagementHandler {
         ));
     }
 
+    /** Called during handleEnable to drop old state on a fresh full login */
+    public void discardLimboFor(String userId, String resource) {
+        logger.info("Discard for Limbo");
+        smStateStore.entrySet().removeIf(e -> {
+            PersistedSmState p = e.getValue();
+            if (p.userId().equals(userId) && Objects.equals(p.resource(), resource)) {
+                delivery.requeueSession(p.sessionId());
+                return true;
+            }
+            return false;
+        });
+    }
+
     /**
      * Client sends <a xmlns='urn:xmpp:sm:3' h='N'/>
      * <p>
@@ -169,7 +237,7 @@ public final class StreamManagementHandler {
      * Those stanzas will NOT be retransmitted on reconnect.
      */
     public void handleAck(StartElement element, Session session) {
-        logger.info("Handling ack from the client...");
+        logger.info("Handling ack from the client... ");
         if (!session.hasStreamManagement()) return;
 
         Attribute hAttr = element.getAttributeByName(new QName("h"));
@@ -180,10 +248,11 @@ public final class StreamManagementHandler {
 
         try {
             long h = Long.parseLong(hAttr.getValue().trim());
-            logger.info("Processing  ack from client");
-            session.processAck(h);
+            List<Long> hs = session.processAck(h);
 
-            logger.fine("SM ack: uid=" + session.getSessionId()
+            delivery.onAcked(session, hs);
+
+            logger.fine("SM ack: sessionId=" + session.getSessionId()
                     + " h=" + h
                     + " remaining=" + session.getSmState().getUnackedCount());
 
@@ -262,19 +331,35 @@ public final class StreamManagementHandler {
 
         // 1. Remove stanzas the client confirmed receiving
         //    These will NOT be retransmitted - client already has them
-        smState.processClientAck(h);
+
+        List<Long> acked = smState.processClientAck(h);
+        try {
+            delivery.ackNow(persisted.userId(), acked);                    // client has these
+            delivery.reassign(persisted.sessionId(), newSession.getSessionId());   // the rest stay 'sent' -> new session
+        } catch (SQLException e) {
+            newSession.writeXML(buildFailed("internal-server-error"));
+            return false;
+        }
 
         // 2. Re-enable SM on new session with the EXISTING state
         //    (not a new state - we're continuing the old one)
         newSession.enableStreamManagementWithState(smState);
 
         // 3. Restore session identity from the persisted contact info
-        newSession.setContactId(persisted.contactId());
+        /*newSession.setContactId(persisted.contactId());
         newSession.setResource(persisted.resource());
         newSession.setSessionState(SessionState.AUTHENTICATED);
+        newSession.setPendingRetransmit(smState.getAllUnacked());                   // sent on first client activity, SAME numbering
+        newSession.setReady(true);
+        newSession.setActivationHook((s) -> {
+            logger.info("CLIENT ACTIVE (RESUMED) FOR " + s.getUid());
+            delivery.arm(s);
+            presence.onUserOnline(s);
+        });
 
         // 4. Re-register in registry (new uid, same contactId)
-        registry.bindAuthenticatedSession(persisted.contactId(), newSession);
+        //registry.bindAuthenticatedSession(persisted.contactId(), newSession);
+        registry.bindAuthenticatedSession(persisted.contactId(), newSession, Collections.emptySet()); // TODO: A way to import the previous session contcats
 
         // 5. Confirm resumption to client
         //    h here = our inbound count (how many we received from client)
@@ -295,6 +380,63 @@ public final class StreamManagementHandler {
         for (UnackedStanza stanza : toRetransmit) {
             newSession.writeXML(stanza.xml());
         }
+
+        logger.info(String.format(
+                "SM resumed: uid=%s contactId=%s smId=%s retransmitted=%d",
+                newSession.getSessionId(),
+                persisted.contactId(),
+                prevSmId,
+                toRetransmit.size()
+        ));
+
+        return true;*/
+
+        // 3. Restore session identity from the persisted contact info
+        newSession.setContactId(persisted.contactId());
+        newSession.setResource(persisted.resource());
+
+        // CRITICAL FIX 1: Restore the bare UID for the registry and delivery pump
+        String bareUid = persisted.contactId();
+        if (bareUid != null && bareUid.contains("@")) {
+            bareUid = bareUid.substring(0, bareUid.indexOf('@'));
+        }
+        newSession.setUid(bareUid);
+
+        newSession.setSessionState(SessionState.AUTHENTICATED);
+        newSession.setPendingRetransmit(smState.getAllUnacked());
+
+        // CRITICAL FIX 2: Register the hook BEFORE activation
+        newSession.setActivationHook((s) -> {
+            logger.info("CLIENT ACTIVE (RESUMED) FOR " + s.getUid());
+            delivery.arm(s);
+            presence.onUserOnline(s);
+        });
+
+        // 4. Re-register in registry
+        // The interests and watcher already exist in RAM, so fetch it
+        registry.bindAuthenticatedSession(persisted.contactId(), newSession, null);
+
+        // 5. Confirm resumption to client FIRST
+        newSession.writeXML(String.format(
+                "<resumed xmlns='%s' h='%d' previd='%s'/>",
+                SM_NS, smState.getInboundCount(), prevSmId
+        ));
+
+        // 6. Retransmit unconfirmed stanzas SECOND
+        List<UnackedStanza> toRetransmit = smState.getUnackedAfter(h);
+        logger.info(String.format(
+                "SM resuming: smId=%s retransmitting=%d stanzas after h=%d",
+                prevSmId, toRetransmit.size(), h
+        ));
+
+        for (UnackedStanza stanza : toRetransmit) {
+            newSession.writeXML(stanza.xml());
+        }
+
+        // CRITICAL FIX 3: Mark ready LAST.
+        // This ensures new messages and presence don't interrupt the retransmission above.
+        newSession.setReady(true);
+        newSession.onClientActive();
 
         logger.info(String.format(
                 "SM resumed: uid=%s contactId=%s smId=%s retransmitted=%d",
@@ -331,6 +473,8 @@ public final class StreamManagementHandler {
         // Save state for potential resumption
         smStateStore.put(smState.getSmId(), new PersistedSmState(
                 smState,
+                session.getUid(),
+                session.getSessionId(),
                 session.getContactId(),
                 session.getResource(),
                 System.currentTimeMillis()
@@ -442,8 +586,17 @@ public final class StreamManagementHandler {
      * contactId and resource are stored separately because the Session
      * object itself is gone - only the SM state is preserved.
      */
-    private record PersistedSmState(
+    /*private record PersistedSmState(
             StreamManagementState state,
+            String contactId,
+            String resource,
+            long savedAt
+    ) {}*/
+
+    public record PersistedSmState(
+            StreamManagementState state,
+            String userId,
+            String sessionId,
             String contactId,
             String resource,
             long savedAt

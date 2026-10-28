@@ -1,0 +1,121 @@
+package streammessenger.security;
+
+import java.sql.SQLException;
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
+import java.util.logging.Logger;
+
+import streammessenger.repository.MessageQueueRepository;
+import streammessenger.session.Session;
+import streammessenger.session.SessionRegistry;
+
+public final class DeliveryService {
+    private static final Logger log = Logger.getLogger(DeliveryService.class.getName());
+    private static final int BATCH = 50, MAX_IN_FLIGHT = 200;
+    private static final long TTL_SECONDS = 30L * 24 * 3600; // 30 days
+
+    private final MessageQueueRepository repo;
+    private final SessionRegistry registry;
+    private final BiConsumer<String,String> offlineNotifier;   // (userId, kind) -> coalesced push
+    private final ExecutorService pumps = Executors.newVirtualThreadPerTaskExecutor();
+    private final ConcurrentHashMap<String, Pump> pumpBySession = new ConcurrentHashMap<>();
+
+    private static final class Pump {
+        volatile boolean armed;
+        final AtomicBoolean running = new AtomicBoolean(), dirty = new AtomicBoolean();
+    }
+
+    public DeliveryService(MessageQueueRepository repo, SessionRegistry registry, BiConsumer<String, String> offlineNotifier) {
+        this.repo = repo;
+        this.registry = registry;
+        this.offlineNotifier = offlineNotifier;
+    }
+
+    /** Persist FIRST. Returns false only if the row is not durably stored. */
+    public boolean enqueue(String toUser, String fromUser, String messageId, String kind, String stanzaXml) {
+        String bareTo = toUser.contains("@") ? toUser.substring(0, toUser.indexOf('@')) : toUser;
+        log.info("Sending message to "+bareTo +" from "+fromUser);
+        try { 
+            repo.enqueue(bareTo, fromUser, messageId, kind, stanzaXml, TTL_SECONDS);
+        } catch (SQLException e) {
+            log.severe("enqueue failed: " + e); 
+            return false; 
+        }
+        
+        registry.bestReadySession(bareTo).ifPresentOrElse(
+            this::request,
+            () -> offlineNotifier.accept(bareTo, kind)
+        );
+        return true;
+    }
+
+    /** Called once per session on first client activity after READY. */
+    public void arm(Session s) {
+        pump(s).armed = true; 
+        request(s); 
+    }
+
+    public void request(Session s) {
+        Pump p = pump(s);
+        if(!p.armed) log.info("PUMP IS NOT ARMED");
+        if (!p.armed) return;
+        p.dirty.set(true);
+        if (p.running.compareAndSet(false, true)) pumps.execute(() -> run(s, p));
+    }
+
+    private void run(Session s, Pump p) {
+        try {
+            while (p.dirty.getAndSet(false)) {
+                while (s.isReady() && s.inFlightDurable() < MAX_IN_FLIGHT) {
+                    List<MessageQueueRepository.QueuedItem> batch =
+                            repo.claimBatch(s.getUid(), s.getSessionId(), BATCH);
+                    log.info("Pump claimed " + batch.size() + " rows for user " + s.getUid());
+                    if (batch.isEmpty()) break;
+                    
+                    for (int i = 0; i < batch.size(); i++) {
+                        var it = batch.get(i);
+                        if (!s.writeDurable(it.payload(), it.seq())) {
+                            // roll back the rest of the claimed batch, then drop the dead session
+                            repo.requeueSeqs(batch.subList(i + 1, batch.size()).stream()
+                                                  .map(MessageQueueRepository.QueuedItem::seq).toList());
+                            s.closeQuietly();
+                            return;
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warning("pump error: " + e);               // DB hiccup: retry shortly
+            pumps.execute(() -> { 
+                try { Thread.sleep(1000); } catch (InterruptedException ignored) {} 
+                request(s); 
+            });
+        } finally {
+            p.running.set(false);
+            if (p.dirty.get()) request(s);                 // lost-wakeup guard
+        }
+    }
+
+    /** From SM <a h=N>. Runs off the reader thread. */
+    public void onAcked(Session s, List<Long> dbSeqs) {
+        if (dbSeqs.isEmpty()) return;
+        pumps.execute(() -> {
+            try {
+                repo.ack(s.getUid(), dbSeqs);
+            } catch (SQLException e) { 
+                log.warning("ack: " + e); 
+            }
+            request(s);                                    // window reopened
+        });
+    }
+
+    public void ackNow(String userId, List<Long> seqs) throws SQLException { repo.ack(userId, seqs); }
+    public void reassign(String oldSid, String newSid) throws SQLException { repo.reassignSession(oldSid, newSid); }
+    public void requeueSession(String sid) { try { repo.requeueSession(sid); } catch (SQLException e) { log.warning(e.toString()); } }
+    public void onSessionClosed(Session s) { pumpBySession.remove(s.getSessionId()); }
+    private Pump pump(Session s) { return pumpBySession.computeIfAbsent(s.getSessionId(), k -> new Pump()); }
+}

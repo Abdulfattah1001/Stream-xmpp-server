@@ -10,6 +10,8 @@ import java.util.logging.Logger;
 import streammessenger.db.DatabaseManager;
 import streammessenger.exception.AuthenticationException;
 import streammessenger.metrics.ServerMetrics;
+import streammessenger.security.DeliveryService;
+import streammessenger.service.PresenceService;
 import streammessenger.session.Session;
 import streammessenger.session.SessionRegistry;
 import streammessenger.session.SessionState;
@@ -50,12 +52,14 @@ public final class AuthManager {
     // IP → [failureCount, firstFailureTime]
     private final ConcurrentHashMap<String, long[]> failureTracker =
             new ConcurrentHashMap<>();
+    private final DeliveryService delivery;
+    private final PresenceService presence;
 
     public AuthManager(DatabaseManager db, SessionRegistry registry,
-                       ServerMetrics metrics, SessionTokenService sessionTokenService, FirebaseTokenVerifier firebaseTokenVerifier) {
+                       ServerMetrics metrics, SessionTokenService sessionTokenService, FirebaseTokenVerifier firebaseTokenVerifier, DeliveryService deliveryService, PresenceService presence) {
         this.db = db;
         this.registry = registry;
-        this.metrics = metrics;
+        this.metrics = metrics; this.delivery = deliveryService; this.presence = presence;
         this.sessionTokenService = sessionTokenService;
         this.tokenVerifier = firebaseTokenVerifier;
     }
@@ -220,6 +224,10 @@ public final class AuthManager {
         // Register in secondary index for message routing by userIds
         Set<String> contacts = db.contact(validate.userId());
         registry.bindAuthenticatedSession(validate.contactId(), session, contacts);
+        /*session.setActivationHook((s) -> {
+            delivery.arm(s);
+            presence.onUserOnline(s);
+        });*/
         metrics.sessionAuthenticated();
 
         logger.info("Authenticated:" +
@@ -232,8 +240,8 @@ public final class AuthManager {
                 " ip="+clientIp);
 
         // Update last_seen asynchronously so it doesn't delay <success/>
-        Thread.ofVirtual().name("last-seen-" + validate.userId())
-                .start(() -> db.updateLastSeen(validate.userId()));
+        /*Thread.ofVirtual().name("last-seen-" + validate.userId())
+                .start(() -> db.updateLastSeen(validate.userId()));*/
     }
 
     // =========================================================================

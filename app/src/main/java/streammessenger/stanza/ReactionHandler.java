@@ -94,6 +94,8 @@ public final class ReactionHandler implements StanzaHandler {
             return;
         }
 
+        logger.info("Reaction action is "+req.action() + " and the emoji is "+req.reaction());
+
         switch (req.action()) {
             case "add"    -> handleAddReaction(req, session);
             case "remove" -> handleRemoveReaction(req, session);

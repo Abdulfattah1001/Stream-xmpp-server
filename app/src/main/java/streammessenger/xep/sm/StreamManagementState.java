@@ -49,7 +49,6 @@ public final class StreamManagementState {
     // Wall clock time when SM was enabled - used to expire old SM states
     private final long enabledAt;
 
-    private volatile String lastXml= null;
 
     // Sequence number for our outbound stanzas
     // Incremented each time we send a stanza tracked by SM
@@ -89,7 +88,7 @@ public final class StreamManagementState {
      * <p>
      * Called by Session.writeXML() for every stanza (not SM control frames).
      */
-    public void trackOutbound(String xml) {
+    public void trackOutboundOld(String xml) {
         long seq = outboundSeq.incrementAndGet();
         UnackedStanza stanza = new UnackedStanza(seq, xml);
 
@@ -106,18 +105,42 @@ public final class StreamManagementState {
         }
     }
 
-    private String extractAttr(String xml, String attr) {
-        String search = attr + "='";
-        int s = xml.indexOf(search);
-        if (s == -1) {
-            search = attr + "=\"";
-            s = xml.indexOf(search);
-            if (s == -1) return null;
-        }
-        s += search.length();
-        char quote = xml.charAt(s - 1);
-        int e = xml.indexOf(quote, s);
-        return e == -1 ? null : xml.substring(s, e);
+
+    public void trackOutbound(String xml, long dbSeq) {
+        long seq = outboundSeq.incrementAndGet();
+        queueLock.writeLock().lock();
+        try {
+            if (unackedQueue.size() >= MAX_UNACKED_QUEUE_SIZE) unackedQueue.poll();
+            unackedQueue.add(new UnackedStanza(seq, xml, System.currentTimeMillis(), dbSeq));
+        } finally { queueLock.writeLock().unlock(); }
+    }
+
+    /** @return db seqs the client has now confirmed */
+    public List<Long> processClientAck(long h) {
+        if (h < 0 || h > outboundSeq.get()) { logger.warning("invalid ack h=" + h); return List.of(); }
+        clientAckedSeq.accumulateAndGet(h, Math::max);
+        List<Long> acked = new ArrayList<>();
+
+        queueLock.writeLock().lock();
+        try {
+            for (var it = unackedQueue.iterator(); it.hasNext(); ) {
+                UnackedStanza s = it.next();
+                if (s.seqNum() > h) break;
+                if (s.dbSeq() > 0) acked.add(s.dbSeq());
+                it.remove();
+            }
+        } finally { queueLock.writeLock().unlock(); }
+        logger.info("SM ack processed h=" + h
+                + " remainingUnacked=" + getUnackedCount()
+                + " smId=" + smId);
+        return acked;
+    }
+
+    public int getDurableUnackedCount() {
+        queueLock.readLock().lock();
+        try {
+            return (int) unackedQueue.stream().filter(s -> s.dbSeq() > 0).count();
+        } finally { queueLock.readLock().unlock(); }
     }
 
     /**
@@ -126,7 +149,7 @@ public final class StreamManagementState {
      *
      * @param h The number of stanzas the client claims to have received
      */
-    public void processClientAck(long h) {
+    public void processClientAckOld(long h) {
         if (h < 0 || h > outboundSeq.get()) {
             logger.warning("SM invalid ack h=" + h
                     + " outboundSeq=" + outboundSeq.get()
@@ -139,18 +162,7 @@ public final class StreamManagementState {
         queueLock.writeLock().lock();
         try {
             // Remove all stanzas that the client confirmed receiving
-            unackedQueue.removeIf(s -> {
-                if(s.seqNum() == h){
-
-                    lastXml  = s.xml();
-                    int memberStart = s.xml().indexOf("<message ");
-                    if(memberStart != -1){
-                        String eventRefId = extractAttr(s.xml(), "id");
-                        logger.info("Ack Message ID is: "+eventRefId);
-                    }
-                }
-                return s.seqNum() <= h;
-            });
+            unackedQueue.removeIf(s -> s.seqNum() <= h);
 
         } finally {
             queueLock.writeLock().unlock();
@@ -222,10 +234,6 @@ public final class StreamManagementState {
         } finally {
             queueLock.readLock().unlock();
         }
-    }
-
-    public String getLastXml() {
-        return lastXml;
     }
 
     /**

@@ -117,11 +117,6 @@ public final class ResourceBindHandler implements StanzaHandler {
         ));
 
         logger.info("Resource bound: " + fullJid + " uid=" + session.getSessionId());
-
-        // TODO: This is where the sendings of pending items should begin, so a queue should be employed so as to deliver the message to the current user
-        // Session is now fully operational
-        // Deliver anything that was waiting for this user
-        // deliverPendingItems(session);
     }
 
     // Register this device in the device registry

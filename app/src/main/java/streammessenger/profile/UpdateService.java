@@ -31,7 +31,6 @@ public final class UpdateService {
 
     public UpdateResult update(String userId, OptionalLong expectedVersion, ProfileMutation mutation) throws SQLException {
         logger.info("Updating user profile ... ");
-
         int attempt = 0;
         while(true) {
             try{

@@ -1,6 +1,8 @@
 package streammessenger.stream;
 
 
+import static streammessenger.exception.StreamException.Condition.NOT_AUTHORIZED;
+
 import javax.xml.namespace.QName;
 import javax.xml.stream.XMLEventReader;
 import javax.xml.stream.XMLStreamException;
@@ -10,6 +12,7 @@ import javax.xml.stream.events.XMLEvent;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,6 +36,8 @@ import streammessenger.metrics.ServerMetrics;
 import streammessenger.mutlidevice.MultiDeviceMessageHandler;
 import streammessenger.repository.MessageRepository;
 import streammessenger.roster.RosterManager;
+import streammessenger.security.DeliveryService;
+import streammessenger.service.PresenceService;
 import streammessenger.session.Session;
 import streammessenger.session.SessionRegistry;
 import streammessenger.session.SessionState;
@@ -73,6 +78,7 @@ public final class XMPPStreamProcessor {
     private static final String SM_NS   = "urn:xmpp:sm:3";
     private static final String BIND_NS = "urn:ietf:params:xml:ns:xmpp-bind";
     private static final String GROUP_NS = "urn:xmpp:group:0";
+    private static final String CSI_NS = "urn:xmpp:csi:0";
 
     // MUC routing
     private final String mucDomain;          // "conference.omnyrex.com"
@@ -88,6 +94,8 @@ public final class XMPPStreamProcessor {
 
     private final ServerMetrics metrics;
     private final DatabaseManager db;
+    private final PresenceService presence;
+    private final DeliveryService delivery;
     private final ScheduledExecutorService scheduledExecutorService = Executors.newScheduledThreadPool(10);
 
     public XMPPStreamProcessor(DatabaseManager db,
@@ -97,19 +105,20 @@ public final class XMPPStreamProcessor {
                                ServerMetrics metrics, ConnectionPool pool,
                                CarbonHandler carbonHandler,
                                MultiDeviceMessageHandler multiDeviceMessageHandler,
-                               CallSignalingHandler callHandler, ServerConfig config, SyncNode syncNode) {
+                               CallSignalingHandler callHandler, ServerConfig config, SyncNode syncNode, DeliveryService delivery, PresenceService presence) {
         CollaborativeNoteHandler collaborativeNoteHandler = new CollaborativeNoteHandler(pool, registry);
         ReactionHandler reactionHandler = new ReactionHandler(pool, registry);
         CRDTNoteHandler crdtNoteHandler =  new CRDTNoteHandler(pool, registry);
         this.db     = db;
         this.metrics = metrics;
-        this.smHandler = new StreamManagementHandler(registry);
+        this.smHandler = new StreamManagementHandler(registry, delivery, presence);
 
+        this.presence = presence; this.delivery = delivery;
         this.carbonHandler = carbonHandler;
         this.multiDeviceHandler = multiDeviceMessageHandler;
 
         this.mucDomain = "conference"+config.getDomainName();
-        EncryptedMessageHandler encryptedMessageHandler = new EncryptedMessageHandler(registry, db, metrics, reactionHandler, crdtNoteHandler, new MessageRepository(pool));
+        EncryptedMessageHandler encryptedMessageHandler = new EncryptedMessageHandler(registry, db, metrics, reactionHandler, crdtNoteHandler, new MessageRepository(pool), delivery);
 
         // Build handler registry - one instance per handler, shared across all connections
         this.handlers = new HashMap<>();
@@ -165,8 +174,9 @@ public final class XMPPStreamProcessor {
      * Saves SM state if the session had SM enabled.
      */
     public void onSessionDisconnect(Session session) {
-        db.updateLastSeen(session.getJid());
         smHandler.onSessionDisconnect(session);
+        presence.onSessionGone(session.getUid(), Instant.now());
+        delivery.onSessionClosed(session);
     }
 
     public void registerGroupHandler(GroupStanzaHandler handler) {
@@ -193,6 +203,14 @@ public final class XMPPStreamProcessor {
         String localName = element.getName().getLocalPart();
         String ns = element.getName().getNamespaceURI();
         if (ns == null) ns = "";
+
+        if (!"stream".equals(localName)) { session.markInbound(); }
+
+        if (("iq".equals(localName) || "message".equals(localName)) && !session.isAuthenticated()) {
+            session.writeStreamError(NOT_AUTHORIZED, "Authentication required");
+            consumeElement(reader);
+            return;
+        }
 
         switch (localName) {
 
@@ -270,6 +288,21 @@ public final class XMPPStreamProcessor {
                 }
             }
 
+            case "active" -> {
+                if (CSI_NS.equals(ns)) {
+                    session.setClientActive(true);
+                    presence.onUserOnline(session);
+                }
+                consumeElement(reader);
+            }
+            case "inactive" -> {
+                if (CSI_NS.equals(ns)) {
+                    session.setClientActive(false);
+                    presence.onSessionGone(session.getUid(), Instant.now());
+                }
+                consumeElement(reader);
+            }
+
             // ─────────────────────────────────────────────────────────────
             // Authentication
             // ─────────────────────────────────────────────────────────────
@@ -292,7 +325,7 @@ public final class XMPPStreamProcessor {
                     logger.warning("Unauthenticated stanza <"
                             + localName + "> uid=" + session.getSessionId());
                     session.writeStreamError(
-                            StreamException.Condition.NOT_AUTHORIZED,
+                            NOT_AUTHORIZED,
                             "Authentication required"
                     );
                     consumeElement(reader);

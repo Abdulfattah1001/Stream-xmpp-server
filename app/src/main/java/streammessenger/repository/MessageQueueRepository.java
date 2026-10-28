@@ -1,0 +1,110 @@
+package streammessenger.repository;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+
+import streammessenger.db.ConnectionPool;
+import streammessenger.db.Jdbc;
+
+public final class MessageQueueRepository {
+    public record QueuedItem(long seq, String messageId, String kind, String payload) {}
+
+    private final ConnectionPool pool;
+    public MessageQueueRepository(ConnectionPool pool) { this.pool = pool; }
+
+    /** Idempotent: same (to, id, kind) returns the existing seq. */
+    public long enqueue(String to, String from, String messageId, String kind,
+                        String payload, long ttlSeconds) throws SQLException {
+        String sql = """
+            INSERT INTO message_queue (message_id,to_user_id,from_user_id,kind,payload,expires_at)
+            VALUES (?,?,?,?,?, DATE_ADD(NOW(), INTERVAL ? SECOND))
+            ON DUPLICATE KEY UPDATE seq = LAST_INSERT_ID(seq)
+            """;
+        try (Connection c = pool.getConnection();
+             PreparedStatement ps = c.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+            ps.setString(1, messageId); ps.setString(2, to); ps.setString(3, from);
+            ps.setString(4, kind);      ps.setString(5, payload); ps.setLong(6, ttlSeconds);
+            ps.executeUpdate();
+            c.commit();
+            try (ResultSet k = ps.getGeneratedKeys()) { k.next(); return k.getLong(1); }
+        }
+    }
+
+    /** Atomically claims up to `limit` pending rows for this session (safe with multi-session / multi-node). */
+    public List<QueuedItem> claimBatch(String userId, String sessionId, int limit) throws SQLException {
+        try (Connection c = pool.getConnection()) {
+            List<QueuedItem> items = new ArrayList<>();
+            try (PreparedStatement sel = c.prepareStatement("""
+                SELECT seq,message_id,kind,payload FROM message_queue
+                WHERE to_user_id=? AND status='pending' AND expires_at>NOW()
+                ORDER BY seq LIMIT ? FOR UPDATE SKIP LOCKED""")) {
+                sel.setString(1, userId); sel.setInt(2, limit);
+                try (ResultSet rs = sel.executeQuery()) {
+                    while (rs.next()) items.add(new QueuedItem(rs.getLong(1), rs.getString(2),
+                                                               rs.getString(3), rs.getString(4)));
+                }
+            }
+            if (items.isEmpty()) { c.rollback(); return items; }
+            try (PreparedStatement up = c.prepareStatement(
+                    "UPDATE message_queue SET status='sent', sent_session_id=?, attempts=attempts+1 WHERE seq=?")) {
+                for (QueuedItem i : items) { up.setString(1, sessionId); up.setLong(2, i.seq()); up.addBatch(); }
+                up.executeBatch();
+            }
+            c.commit();
+            return items;
+        }
+    }
+
+    /** Client confirmed receipt -> remove (regardless of current status). */
+    public int ack(String userId, Collection<Long> seqs) throws SQLException {
+        if (seqs.isEmpty()) return 0;
+        String sql = "DELETE FROM message_queue WHERE to_user_id=? AND seq IN (" + Jdbc.placeholders(seqs.size()) + ")";
+        try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, userId);
+            int i = 2; for (long s : seqs) ps.setLong(i++, s);
+            int n = ps.executeUpdate(); c.commit(); return n;
+        }
+    }
+
+    public int requeueSession(String sessionId) throws SQLException {
+        return exec("UPDATE message_queue SET status='pending', sent_session_id=NULL WHERE sent_session_id=? AND status='sent'", sessionId);
+    }
+    
+    public int reassignSession(String oldId, String newId) throws SQLException {
+        return exec("UPDATE message_queue SET sent_session_id=? WHERE sent_session_id=? AND status='sent'", newId, oldId);
+    }
+
+
+    public int requeueSeqs(Collection<Long> seqs) throws SQLException {
+        if (seqs.isEmpty()) return 0;
+        String sql = "UPDATE message_queue SET status='pending', sent_session_id=NULL WHERE seq IN (" + Jdbc.placeholders(seqs.size()) + ")";
+        try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            int i = 1;
+            for (long s : seqs) ps.setLong(i++, s);
+            int n = ps.executeUpdate();
+            c.commit();
+            return n;
+        }
+    }
+    
+    public int requeueAllSentOnBoot() throws SQLException {
+        return exec("UPDATE message_queue SET status='pending', sent_session_id=NULL WHERE status='sent'");
+    }
+    
+    public int purgeExpired() throws SQLException { 
+        return exec("DELETE FROM message_queue WHERE expires_at < NOW() LIMIT 5000"); 
+    }
+
+    private int exec(String sql, String... args) throws SQLException {
+        try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            for (int i = 0; i < args.length; i++) ps.setString(i + 1, args[i]);
+            int n = ps.executeUpdate(); c.commit(); return n;
+        }
+    }
+}

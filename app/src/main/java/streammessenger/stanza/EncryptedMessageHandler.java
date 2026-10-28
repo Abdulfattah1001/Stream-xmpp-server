@@ -1,5 +1,7 @@
 package streammessenger.stanza;
 
+import org.slf4j.LoggerFactory;
+
 import javax.xml.namespace.QName;
 import javax.xml.stream.XMLEventReader;
 import javax.xml.stream.XMLStreamException;
@@ -20,6 +22,7 @@ import streammessenger.db.DatabaseManager;
 import streammessenger.metrics.ServerMetrics;
 import streammessenger.push.PushNotificationService;
 import streammessenger.repository.MessageRepository;
+import streammessenger.security.DeliveryService;
 import streammessenger.session.Session;
 import streammessenger.session.SessionRegistry;
 
@@ -141,13 +144,14 @@ public final class EncryptedMessageHandler implements StanzaHandler {
     private static final String MESSAGE_CORRECTION = "urn:xmpp:message-correct:0";
     private static final String REPLY_NS = "urn:xmpp:reply:0";
     private static final String CALL_NS = "urn:xmpp:call-invites:0";
+    private static final org.slf4j.Logger log = LoggerFactory.getLogger(EncryptedMessageHandler.class);
 
     private final SessionRegistry registry;
     private final DatabaseManager db;
     private final ServerMetrics metrics;
     private final ReactionHandler reactionHandler;
     private final CRDTNoteHandler crdtNoteHandler;
-    private final MessageRepository messageRepository;
+    private final DeliveryService delivery;
     private final ConcurrentHashMap<String, CallState> activeCalls =
             new ConcurrentHashMap<>();
     private final ScheduledExecutorService scheduler =
@@ -161,13 +165,12 @@ public final class EncryptedMessageHandler implements StanzaHandler {
 
     public EncryptedMessageHandler(SessionRegistry registry,
                           DatabaseManager db,
-                          ServerMetrics metrics, ReactionHandler reactionHandler, CRDTNoteHandler crdtNoteHandler, MessageRepository repository) {
-        this.registry = registry;
-        this.db       = db;
-        this.metrics  = metrics;
+                          ServerMetrics metrics, ReactionHandler reactionHandler, CRDTNoteHandler crdtNoteHandler,
+                                   MessageRepository repository, DeliveryService deliveryService) {
+        this.registry = registry; this.db       = db;
+        this.metrics  = metrics; this.delivery = deliveryService;
         this.reactionHandler = reactionHandler;
         this.crdtNoteHandler = crdtNoteHandler;
-        this.messageRepository = repository;
     }
 
     @Override
@@ -191,6 +194,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         }
 
         try{
+            // TODO: Reactions needs to be moved to message handler, consolidate them together
             XMLEvent event = reader.peek();
             if(event.isStartElement()){
                 StartElement sE = event.asStartElement();
@@ -221,7 +225,8 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         }
 
         if (parsed.isDeleted()) {
-            String stanza = String.format(
+            routeDeletedMessage(parsed, session, toContactId, id);
+            /*String stanza = String.format(
                     "<message from='%s' to='%s' type='chat'>" +
                             "<delete xmlns='urn:xmpp:delete:0' id='%s'/>" +
                             "</message>",
@@ -231,7 +236,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
             );
             registry.getByUserId(toContactId).ifPresent(s -> {
                 if(s.isAuthenticated()) s.writeXML(stanza);
-            });
+            });*/
             return;
         }
 
@@ -445,7 +450,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                                 <call xmlns='urn:xmpp:call:1' calleeId='%s' callerId='%s' sid='%s' action='ended' media='video' duration='%d' started-at='%d' status='COMPLETED'/>
                             </message>
                             """,
-                state.callerId(), // This way the client can render them as either incoming or outgoing based on the sender uiid and the local uid
+                state.callerId(), // This way the client can render them as either incoming or outgoing based on the sender uid and the local uid
                 state.calleeId(),
                 state.calleeId(), state.callerId(),
                 messageId, // This way, if the client receives the initiate stanza before accepting the call, the same message would be updated later
@@ -471,83 +476,60 @@ public final class EncryptedMessageHandler implements StanzaHandler {
      * If offline: stores in database for later delivery.
      * Either way: sends delivery receipt back to sender.
      */
-    private void routeOrStoreMessage(ParsedMessage parsed,
-                                     Session sender,
-                                     String toContactId,
-                                     String type,
-                                     String messageId) {
-        // Build the full stanza XML to forward/store
-        String stanzaXml = buildEncryptedStanza(
-                parsed.isEdited() ? parsed.replaceId() : messageId, sender.getUid(), toContactId,
-                type, parsed
-        );
+    private void routeOrStoreMessage(ParsedMessage parsed, Session sender, String toRaw, String type, String messageId) {
+        /*String to   = Ids.userId(toRaw);                 // "u_x@domain/res" or "u_x" -> "u_x"
+        String from = sender.getUserId();*/
 
-        boolean delivered = false;
+        if (db.isBlocked(toRaw, sender.getUid())) {
+            logger.info("BLOCKED USER");
+            sendServerReceipt(sender, messageId);
+            return;
+        }  // silently accepted
 
-        // Try online delivery first
-        Optional<Session> recipientSession = registry.getByUserId(toContactId);
 
-        if (recipientSession.isPresent() && recipientSession.get().isAuthenticated()) {
-            delivered = recipientSession.get().writeXML(stanzaXml);
-            logger.info("Sending to the receiver: "+delivered);
+        String stanza = buildEncryptedStanza(messageId, sender.getUid(), toRaw, type, parsed);       // include iv + <delay stamp=now>
+
+        if (!delivery.enqueue(toRaw, sender.getUid(), messageId, "chat", stanza)) {
+            //TODO: sendTemporaryError(sender, messageId);       // NO server-received: the client keeps it 'queued' and retries
+            logger.info("TO BE RETRIED");
+            return;
         }
 
-        if (delivered) {
-            metrics.messageSent();
-        } else {
-            // Recipient offline - store encrypted ciphertext
-            if (db.contactExists(toContactId)) {
-                boolean store = messageRepository.insert(
-                        parsed.isEdited() ? parsed.replaceId() : messageId,
-                        sender.getUid(), toContactId, parsed.encryptedContent(),
-                        parsed.msgType(), parsed.replyToId());
-
-                if(!store){
-                    logger.info("Error storing the message for offline");
-                }
-
-                metrics.messageStoredOffline();
-            } else {
-                // Recipient doesn't exist
-                logger.info("Receipient doesn't exist");
-                sendItemNotFoundError(sender, messageId, toContactId);
-                return;
-            }
-        }
-        // Always send server-level receipt to sender
-        sendServerReceipt(sender, parsed.isEdited() ? parsed.replaceId() : messageId);
-
-        PushNotificationService.getInstance()
-                .sendMessageNotification(toContactId, messageId, sender.getUid(),parsed.msgType(), parsed.encryptedContent());
+        metrics.messageSent();
+        sendServerReceipt(sender, messageId);            // idempotent; if lost, client retries same id and gets it again
     }
 
+    private void routeDeletedMessage(ParsedMessage p, Session sender, String toContactId, String messageId) {
+        String stanza = String.format(
+                "<message from='%s' to='%s' type='chat' id='%s'>" +
+                        "<delete xmlns='urn:xmpp:delete:0' id='%s'/>" +
+                        "</message>",
+                escapeXml(sender.getContactId()),
+                escapeXml(toContactId),
+                messageId,
+                p.deletedMessageId()
+        );
 
+        if(!delivery.enqueue(toContactId, sender.getUid(), messageId, "chat", stanza)) {
+            logger.info("Deleted message to be retried");
+            return;
+        }
+
+        metrics.messageSent();
+        sendServerReceipt(sender, messageId);
+    }
 
     /**
      * Routes a delivery/read receipt back to the original sender.
      * Receipts should be stored in the database also
      */
-    private void routeReceipt(ParsedMessage parsed,
-                              Session sender,
-                              String toContactId) {
-        logger.info("Sending chat receipt: " + parsed.receiptType());
-        String receiptXml = String.format(
-                "<message id='%s' from='%s' to='%s'>" +
-                        "<%s xmlns='%s' id='%s'/>" +
-                        "</message>",
-                UUID.randomUUID(),
-                escapeXml(sender.getContactId()),
-                escapeXml(toContactId),
-                parsed.receiptType(), // "received" or "displayed"
-                RECEIPTS_NS,
-                escapeXml(parsed.receiptId())
-        );
-        registry.getByUserId(toContactId).filter(Session::isAuthenticated).ifPresentOrElse(s ->{
-            boolean sent = s.writeXML(receiptXml);
-            if(!sent) {
-                messageRepository.insertReceipt(sender.getUid(), toContactId, parsed.receiptId(), parsed.receiptType());
-            }
-        }, () -> messageRepository.insertReceipt(sender.getUid(), toContactId, parsed.receiptId(), parsed.receiptType()));
+    private void routeReceipt(ParsedMessage p, Session sender, String toRaw) {
+        //String to = Ids.userId(toRaw), from = sender.getUserId();
+        String xml = "<message id='" + UUID.randomUUID().toString() + "' from='" + sender.getUid() + "' to='" + toRaw + "'><"
+                + p.receiptType() + " xmlns='urn:xmpp:receipts' id='" + escapeXml(p.receiptId()) + "'/></message>";
+
+        // deterministic id => idempotent, never duplicated
+        delivery.enqueue(toRaw, sender.getUid(), "rcpt:" + p.receiptType() + ":" + p.receiptId(), "receipt", xml);
     }
 
     /**
@@ -568,6 +550,11 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                 parsed.chatState(),
                 CHAT_NS
         );
+
+        logger.info("Routing chat state " + parsed.chatState() + " from "+sender.getUid() + " to user "+toContactId);
+        registry.bestReadySession(toContactId).ifPresent(s -> {
+            if(s.isAuthenticated()) s.writeXML(stanza);
+        });
 
         registry.getByUserId(toContactId).ifPresent(s -> {
             if(s.isAuthenticated()) s.writeXML(stanza);
@@ -798,7 +785,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                         callAction = "left";
                         isCall = true;
                     } else if("retry".equals(name)) {
-                        logger.info("KEY CHANGE OR MIM ATTAACK");
+                        logger.info("KEY CHANGE OR MIM ATTACK");
                         retry = getAttr(child, "id");
                     }
                 }

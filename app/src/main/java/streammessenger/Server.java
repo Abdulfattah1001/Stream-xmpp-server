@@ -10,6 +10,7 @@ import java.sql.SQLException;
 import java.util.Base64;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 import java.util.logging.Logger;
 
 import streammessenger.api.AuthController;
@@ -40,10 +41,13 @@ import streammessenger.mutlidevice.DeviceManager;
 import streammessenger.mutlidevice.MultiDeviceMessageHandler;
 import streammessenger.profile.ProfileStore;
 import streammessenger.push.PushNotificationService;
+import streammessenger.repository.MessageQueueRepository;
 import streammessenger.roster.ChangeSequencer;
 import streammessenger.roster.PrivacyEngine;
 import streammessenger.roster.RosterManager;
+import streammessenger.security.DeliveryService;
 import streammessenger.security.RateLimiter;
+import streammessenger.service.PresenceService;
 import streammessenger.session.Session;
 import streammessenger.session.SessionReaper;
 import streammessenger.session.SessionRegistry;
@@ -185,6 +189,8 @@ public class Server {
     // -------------------------------------------------------------------------
 
     private static volatile Server instance = null;
+    private final DeliveryService deliveryService;
+    private final MessageQueueRepository messageQueueRepository;
 
     // =========================================================================
     // Constructor - private, use Builder
@@ -230,6 +236,14 @@ public class Server {
                 registry,
                 "conference."+config.getDomainName());
 
+        this.messageQueueRepository = new MessageQueueRepository(connectionPool);
+        this.deliveryService = new DeliveryService(messageQueueRepository, registry, new BiConsumer<String, String>() {
+            @Override
+            public void accept(String s, String messageId) {
+                logger.info("User is offline to receive message "+messageId);
+            }
+        });
+
         try{
             this.authController = new AuthController(3004, this.db, firebaseTokenVerifier, sessionTokenService);
         } catch (IOException e) {
@@ -237,7 +251,8 @@ public class Server {
         }
 
         this.vhostManager  = new VirtualHostManager(registry);
-        this.authManager   = new AuthManager(db, registry, metrics, sessionTokenService, this.firebaseTokenVerifier);
+        PresenceService presenceService = new PresenceService(registry, db, config.getDomainName());
+        this.authManager   = new AuthManager(db, registry, metrics, sessionTokenService, this.firebaseTokenVerifier, deliveryService, presenceService);
         this.tlsUpgrader   = new TLSUpgrader(config);
 
         this.cleanupTask = new CleanupTask(connectionPool);
@@ -259,7 +274,7 @@ public class Server {
         this.streamProcessor = new XMPPStreamProcessor(
                 db, registry, authManager, rosterManager, metrics, connectionPool,
                 new CarbonHandler(carbonManager, deviceManager),
-                multiDeviceHandler, callHandler, config, this.syncNode);
+                multiDeviceHandler, callHandler, config, this.syncNode, deliveryService, presenceService);
 
         this.sessionReaper = new SessionReaper(
                 registry, metrics,
@@ -349,6 +364,7 @@ public class Server {
         try {
             //syncWorker.start();
             syncNode.start();
+            messageQueueRepository.requeueAllSentOnBoot();
         } catch (SQLException e) {
             throw new RuntimeException(e);
         }

@@ -6,6 +6,7 @@ import java.security.SecureRandom;
 import java.sql.*;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -263,42 +264,6 @@ public final class DatabaseManager {
         }
     }
 
-    public UserRecord getUserByUserId(String userId) {
-        String sql = """
-            SELECT id, user_id, jid, display_name, active
-            FROM users
-            WHERE user_id = ?
-              AND deleted_at IS NULL
-            """;
-
-        try (Connection conn = pool.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
-
-            stmt.setString(1, userId);
-
-            try (ResultSet rs = stmt.executeQuery()) {
-                if (!rs.next()) return null;
-                return mapUserRecord(rs);
-            }
-
-        } catch (SQLException e) {
-            logger.severe("getUserByUserId error: " + e.getMessage());
-            return null;
-        }
-    }
-
-    public Optional<String> getIdentityKey(String uid) {
-        String sql = "SELECT identity_key FROM signal_identity_bundles WHERE user_id = ?";
-        try(Connection connection = pool.getConnection()){
-            PreparedStatement stmt = connection.prepareStatement(sql);
-            stmt.setString(1, uid);
-            ResultSet rs = stmt.executeQuery();
-            if(rs.next()) return Optional.of(rs.getString("identity_key"));
-        } catch (SQLException e) {
-            logger.info("getIdentityKey error: "+e.getMessage());
-        }
-        return Optional.empty();
-    }
 
     public void updateGroupMemberLastSyncVersion(String userId, String groupId, int version) {
         String sql = "UPDATE group_members SET last_synced_version = ? WHERE group_id = ? AND user_id = ?";
@@ -343,6 +308,54 @@ public final class DatabaseManager {
         return OptionalLong.empty();
     }
 
+    public void setLastSeen(String userId, Instant timestamp) {
+        String sql = "UPDATE users SET last_seen = ? WHERE user_id = ?";
+        try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setTimestamp(1, Timestamp.from(timestamp));
+            ps.setString(2, userId);
+            ps.executeUpdate();
+            c.commit();
+        } catch (SQLException e) {
+            logger.warning("Failed to set last seen for " + userId + ": " + e.getMessage());
+        }
+    }
+
+    public Timestamp getLastSeen(String userId) {
+        String sql = "SELECT last_seen FROM users WHERE user_id = ?";
+        try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, userId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) return rs.getTimestamp("last_seen");
+            }
+        } catch (SQLException e) {
+            logger.warning("Failed to fetch last seen for " + userId + ": " + e.getMessage());
+        }
+        return null;
+    }
+
+    /**
+     * Used by PresenceService to fetch statuses for all contacts in exactly 1 query
+     */
+    public Map<String, Timestamp> getLastSeenBatch(Collection<String> userIds) {
+        if (userIds == null || userIds.isEmpty()) return Collections.emptyMap();
+
+        Map<String, Timestamp> result = new HashMap<>();
+        String sql = "SELECT user_id, last_seen FROM users WHERE user_id IN (" + Jdbc.placeholders(userIds.size()) + ")";
+
+        try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            int i = 1;
+            for (String uid : userIds) ps.setString(i++, uid);
+
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    result.put(rs.getString("user_id"), rs.getTimestamp("last_seen"));
+                }
+            }
+        } catch (SQLException e) {
+            logger.warning("Failed to fetch last seen batch: " + e.getMessage());
+        }
+        return result;
+    }
     private UserRecord getUserByPhoneHash(String phoneHash) {
         String sql = """
             SELECT id, user_id, jid, display_name, active
@@ -1455,7 +1468,7 @@ public final class DatabaseManager {
 
         } catch (SQLException e) {
             logger.severe("getRosterItem error: " + e.getMessage());
-            return null;
+            return Optional.empty();
         }
     }
 
@@ -1527,7 +1540,7 @@ public final class DatabaseManager {
 
     // NEW - exceptions
     public List<PrivacyHandler.PrivacyException> getPrivacyExceptions(String jid){
-        String sql = "SELECT * FROM privacy_exceptions WHERE owner_user _id = ?";
+        String sql = "SELECT * FROM privacy_exceptions WHERE owner_user_id = ?";
         List<PrivacyHandler.PrivacyException> exceptions = new ArrayList<>();
         try(Connection connection = pool.getConnection()){
             PreparedStatement stmt = connection.prepareStatement(sql);
@@ -1543,7 +1556,7 @@ public final class DatabaseManager {
 
             return exceptions;
         }catch (SQLException exception){
-            logger.info("Error getPrivacyExceptions");
+            logger.info("Error getPrivacyExceptions: "+exception.getMessage());
             return exceptions;
         }
     }

@@ -73,7 +73,6 @@ public final class PushNotificationService {
     private volatile long fcmTokenExpiresAt = 0;
 
     private static PushNotificationService instance = null;
-    private final ServerConfig config;
 
     public PushNotificationService(String fcmProjectId,
                                    String apnsBundleId,
@@ -83,7 +82,6 @@ public final class PushNotificationService {
         this.apnsBundleId          = apnsBundleId;
         this.isDev                 = isDev;
         this.db                    = db;
-        this.config = config;
         this.PRIVATE_KEY = System.getenv("PRIVATE_KEY");
         this.CLIENT_EMAIL = config.getClientEmail();
         instance = this;
@@ -98,31 +96,6 @@ public final class PushNotificationService {
     // Public API
     // =========================================================================
 
-    /**
-     * Sends a "new message" push notification.
-     * Called when a message is stored offline.
-     */
-    public void sendMessageNotification(String toUserId,
-                                         String fromDisplayName,
-                                         String messageType) {
-        executor.execute(() -> {
-            DatabaseManager.PushTarget target = db.getPushTarget(toUserId);
-            if (target == null || target.pushToken() == null) return;
-
-            String title = fromDisplayName;
-            String body  = switch (messageType) {
-                case "image"    -> "📷 Photo";
-                case "video"    -> "🎥 Video";
-                case "audio"    -> "🎤 Voice message";
-                case "file"     -> "📎 File";
-                case "location" -> "📍 Location";
-                default          -> "New message";
-            };
-
-            sendPush(target, title, body, "message",
-                    toUserId, null, null);
-        });
-    }
 
     /**
      * Sends a "new message" push notification.
@@ -161,10 +134,10 @@ public final class PushNotificationService {
                             }
                           }
                         }
-                        """, target.pushToken(), senderId, messageType, messageId, content,Clock.systemUTC().instant().getEpochSecond());
+                        """, target.pushToken(), senderId, messageType, messageId, content, Clock.systemUTC().instant().getEpochSecond());
 
                success = postJson(url, payload,
-                        "Authorization", "Bearer " + accessToken);
+                       "Bearer " + accessToken);
 
             } catch (Exception e) {
                 errorCode = e.getMessage();
@@ -182,7 +155,7 @@ public final class PushNotificationService {
      * Sends a "missed call" push notification.
      */
     public void sendCallNotification(String toUserId,
-                                      String callerDisplayName,
+                                      String callerId,
                                       String callType,
                                       String callId) {
         executor.execute(() -> {
@@ -192,7 +165,7 @@ public final class PushNotificationService {
             String emoji = "video".equals(callType) ? "📹" : "📞";
             sendPush(target,
                     emoji + " Incoming " + callType + " call",
-                    callerDisplayName,
+                    callerId,
                     "call",
                     toUserId, callId, null);
         });
@@ -217,6 +190,7 @@ public final class PushNotificationService {
                     toUserId, callId, fromId);
         });
     }
+
 
     /**
      * Sends a "new group message" push notification.
@@ -324,12 +298,6 @@ public final class PushNotificationService {
 
         String accessToken = getFCMAccessToken();
         String url = String.format(FCM_URL, fcmProjectId);
-        /**
-         * "notification" : {
-         *                                 "channel_id": "messages",
-         *                                 "sound": "default"
-         *                               }
-         */
 
         // Build FCM v1 payload
         String payload = String.format("""
@@ -344,7 +312,6 @@ public final class PushNotificationService {
                             },
                             "android": {
                               "priority": "HIGH",
-                              
                             }
                           }
                         }
@@ -357,7 +324,7 @@ public final class PushNotificationService {
         );
 
         return postJson(url, payload,
-                "Authorization", "Bearer " + accessToken);
+                "Bearer " + accessToken);
     }
 
     /**
@@ -409,43 +376,6 @@ public final class PushNotificationService {
                 + (Long.parseLong(expiresIn) * 1000);
 
         return fcmAccessToken;
-    }
-
-    @Deprecated
-    private String buildServiceAccountJwt() {
-        // In production: implement proper JWT signing with RS256
-        // using the private key from the service account JSON
-        // This placeholder shows the structure
-        long now = System.currentTimeMillis() / 1000;
-
-        String header = java.util.Base64.getUrlEncoder()
-                .encodeToString("{\"alg\":\"RS256\",\"typ\":\"JWT\"}"
-                        .getBytes());
-
-        String claims = java.util.Base64.getUrlEncoder()
-                .encodeToString(String.format("""
-                    {
-                      "iss": "firebase-adminsdk@%s.iam.gserviceaccount.com",
-                      "scope": "https://www.googleapis.com/auth/firebase.messaging",
-                      "aud": "https://oauth2.googleapis.com/token",
-                      "iat": %d,
-                      "exp": %d
-                    }
-                    """, CLIENT_EMAIL, now, now + 3600)
-                        .getBytes());
-
-        // TODO: Sign header.claims with RSA private key from service account
-        PrivateKey privateKey = null;
-        try{
-            privateKey = loadPrivateKey( PRIVATE_KEY);
-        } catch (Exception e) {
-            logger.info("Exception occurred: "+e.getMessage());
-        }
-        String signature = rsaSign(header + "." + claims, privateKey);
-        return header + "." + claims + "." + signature;
-
-        /*throw new UnsupportedOperationException(
-            "Implement JWT signing with service account private key");*/
     }
 
     private String buildServiceAccountJWT() {
@@ -612,7 +542,7 @@ public final class PushNotificationService {
     // =========================================================================
 
     private boolean postJson(String urlStr, String payload,
-                              String authHeader, String authValue)
+                             String authValue)
             throws IOException {
 
         URL url = new URL(urlStr);
@@ -620,7 +550,7 @@ public final class PushNotificationService {
         conn.setDoOutput(true);
         conn.setRequestMethod("POST");
         conn.setRequestProperty("Content-Type", "application/json");
-        conn.setRequestProperty(authHeader, authValue);
+        conn.setRequestProperty("Authorization", authValue);
         conn.setConnectTimeout(5_000);
         conn.setReadTimeout(10_000);
 

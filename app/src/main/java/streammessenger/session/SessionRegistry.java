@@ -1,8 +1,11 @@
 package streammessenger.session;
 
+import org.slf4j.LoggerFactory;
+
 import java.util.Collection;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.logging.Logger;
 
 import java.util.*;
@@ -25,6 +28,7 @@ import java.util.stream.Collectors;
 public final class SessionRegistry {
 
     private static final Logger logger = Logger.getLogger(SessionRegistry.class.getName());
+    private static final org.slf4j.Logger log = LoggerFactory.getLogger(SessionRegistry.class);
 
     private final ConcurrentHashMap<String, Session> bySessionId = new ConcurrentHashMap<>();
 
@@ -36,7 +40,12 @@ public final class SessionRegistry {
 
     private final ConcurrentHashMap<String, Set<Session>> byUserIds = new ConcurrentHashMap<>();
 
-    private final ConcurrentHashMap<String, Set<Session>> interest = new ConcurrentHashMap<>();
+    // contactUid -> watcher sessions (who to notify when contactUid's presence/profile changes)
+    //private final ConcurrentHashMap<String, Set<Session>> interest = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Set<String>> interest = new ConcurrentHashMap<>();
+
+    // sessionId -> contacts (what contactUids this session is currently watching)
+    private final ConcurrentHashMap<String, Set<String>> watching = new ConcurrentHashMap<>();
 
     private static final SessionRegistry INSTANCE = new SessionRegistry();
 
@@ -59,6 +68,8 @@ public final class SessionRegistry {
     }
 
 
+
+
     /**
      * Binds a userId to a session after successful authentication.
      * <p>
@@ -69,6 +80,34 @@ public final class SessionRegistry {
      * this is idempotent.
      */
     public void bindAuthenticatedSession(String contactId, Session session) {
+        logger.info("Old bindAuthentication called");
+        contactIdsToSessionIds.compute(contactId, (k, existingUids) -> {
+
+            Set<String> sessionIds = existingUids != null
+                    ? existingUids
+                    : ConcurrentHashMap.newKeySet();
+
+            sessionIds.add(session.getSessionId()); // Adds the new session to it
+            return sessionIds;
+        });
+        String userId = session.getUid();
+        if (userId != null) {
+            userIdsToSessionIds.compute(userId, (k, existingUids) -> {
+                Set<String> sessionIds = existingUids != null ? existingUids : ConcurrentHashMap.newKeySet();
+                sessionIds.add(session.getSessionId());
+                return sessionIds;
+            });
+
+            byUserIds.compute(userId, (k, set) -> {if(set == null)  set = ConcurrentHashMap.newKeySet();set.add(session);return set; });
+        }
+
+        logger.info("Session bound: contactId=" + contactId
+                + " sessionId=" + session.getSessionId()
+                + " totalResourcesForContact=" + contactIdsToSessionIds.get(contactId).size());
+    }
+
+    public void bindAuthenticatedSession(String contactId, Session session, Set<String> contacts) {
+        logger.info("New bindAuthentication called");
         contactIdsToSessionIds.compute(contactId, (k, existingUids) -> {
             Set<String> sessionIds = existingUids != null
                     ? existingUids
@@ -87,88 +126,56 @@ public final class SessionRegistry {
             });
 
             byUserIds.compute(userId, (k, set) -> {if(set == null)  set = ConcurrentHashMap.newKeySet();set.add(session);return set; });
-
-            Set<String> contacts = Collections.emptySet();
-
-            register(session, contacts);
         }
 
-        logger.info("Session bound: contactId=" + contactId
-                + " sessionId=" + session.getSessionId()
-                + " totalResourcesForContact=" + contactIdsToSessionIds.get(contactId).size());
-    }
+        if (contacts == null) {
+            logger.info("A resumption, re-linking existing watchers and interests for: " + userId);
 
-    public void bindAuthenticatedSessionLegacy(String contactId, Session session, Set<String> contacts) {
+            // Grab the existing watch list from memory (keyed by userId, so it survived!)
+            Set<String> watchedContacts = watching.get(userId);
 
-        contactIdsToSessionIds.compute(contactId, (k, existingUids) -> {
-            Set<String> sessionIds = existingUids != null
-                    ? existingUids
-                    : ConcurrentHashMap.newKeySet();
-            sessionIds.add(session.getSessionId());
-            return sessionIds;
-        });
-
-        String userId = session.getUid();
-
-        if (userId != null) {
-            userIdsToSessionIds.compute(userId, (k, existingUids) -> {
-                Set<String> sessionIds = existingUids != null ? existingUids : ConcurrentHashMap.newKeySet();
-                sessionIds.add(session.getSessionId());
-                return sessionIds;
-            });
-
-            byUserIds.compute(userId, (k, set) -> {if(set == null)  set = ConcurrentHashMap.newKeySet();set.add(session);return set; });
-
-            register(session, contacts);
-        }
-
-        logger.info("Session bound: contactId=" + contactId
-                + " sessionId=" + session.getSessionId()
-                + " totalResourcesForContact=" + contactIdsToSessionIds.get(contactId).size());
-    }
-
-    public void bindAuthenticatedSession(String contactId, Session session,  Set<String> contacts) {
-        String userId = session.getUid();
-        if(userId != null) {
-            Set<String> activeSessions = userIdsToSessionIds.get(userId);
-            if(activeSessions !=  null && !activeSessions.isEmpty()) {
-                for(String old : activeSessions) {
-                    Session oldSession = bySessionId.get(old);
-                    if(oldSession != null) {
-                        logger.info("Kicking previous ghost/duplicate session: " + old);
-                        oldSession.writeXML("<stream:error><conflict xmlns='urn:ietf:params:xml:ns:xmpp-streams'/></stream:error>");
-                        oldSession.closeQuietly(); // Instantly close the TCP socket
-                        remove(oldSession);            // Wipe from all hashmaps
-                    }
+            if (watchedContacts != null) {
+                // Re-register this new session instance into the interest map for each contact
+                for (String targetUid : watchedContacts) {
+                    //interest.computeIfAbsent(targetUid, k -> ConcurrentHashMap.newKeySet()).add(session);
+                    interest.computeIfAbsent(targetUid, k -> ConcurrentHashMap.newKeySet()).add(targetUid);
                 }
+                logger.info("Re-linked " + watchedContacts.size() + " watched contacts for resumed session.");
+            } else {
+                // Fallback safety net if memory was somehow evicted
+                watching.put(userId, ConcurrentHashMap.newKeySet());
             }
 
-            contactIdsToSessionIds.compute(contactId, (k, existingUids) -> {
-                Set<String> sessionIds = existingUids != null
-                        ? existingUids
-                        : ConcurrentHashMap.newKeySet();
-                sessionIds.add(session.getSessionId());
-                return sessionIds;
-            });
-
-            userIdsToSessionIds.compute(userId, (k, existingUids) -> {
-                Set<String> sessionIds = existingUids != null ? existingUids : ConcurrentHashMap.newKeySet();
-                sessionIds.add(session.getSessionId());
-                return sessionIds;
-            });
-
-            byUserIds.compute(userId, (k, set) -> {if(set == null)  set = ConcurrentHashMap.newKeySet();set.add(session);return set; });
-
+        } else{
+            logger.info("WATCHER INITIAL SET FOR USER "+session.getUid() +" IS "+contacts.size());
             register(session, contacts);
-
-            logger.info("Session bound: contactId=" + contactId
-                    + " sessionId=" + session.getSessionId()
-                    + " userId= " +  session.getUid()
-                    + " totalResourcesForContact=" + contactIdsToSessionIds.get(contactId).size());
+            session.setReady(true);
+            Set<String> w = ConcurrentHashMap.newKeySet();
+            w.addAll(contacts);
+            //watching.put(session.getSessionId(), w);
+            watching.put(session.getSessionId(), w);
+            watching.put(session.getUid(), w);
         }
+
+        logger.info("Session bound: contactId=" + contactId
+                + " sessionId=" + session.getSessionId()
+                + " totalResourcesForContact=" + contactIdsToSessionIds.get(contactId).size());
     }
 
-    private void register(Session session, Set<String> contacts) {
+    public List<Session> activeSessions(String uid) {
+        return byUserIds.getOrDefault(uid, Set.of()).stream()
+                .filter(s -> s.isReady() && s.isClientActive())
+                .toList();
+    }
+
+    public Optional<Session> bestReadySession(String uid) {
+        return byUserIds.getOrDefault(uid, Set.of()).stream()
+                .filter(Session::isReady)
+                .max(Comparator.comparingLong(Session::getLastActivity));
+    }
+
+
+    private void registerLegacy(Session session, Set<String> contacts) {
         if(contacts.size() < 20_000) {
             Set<String> snapshot = Set.copyOf(contacts);
             for(String s : snapshot) {
@@ -177,12 +184,36 @@ public final class SessionRegistry {
         }
     }
 
+
+    public void register(Session s, Set<String> contacts) {
+        String watcherUid = s.getUid();
+        for (String targetUid : contacts) {
+            interest.computeIfAbsent(targetUid, k -> ConcurrentHashMap.newKeySet()).add(watcherUid);
+        }
+    }
+    public List<Session> readySessions(String uid) {
+        return byUserIds.getOrDefault(uid, Set.of()).stream()
+                .filter(Session::isReady)
+                .toList();
+    }
+
     public void addInterest(Session s, String uid){
         interest.compute(uid, (k, set) ->  {
             if(set == null) { set = new HashSet<>(); }
-            set.add(s);
+            set.add(s.getUid());
             return set;
         });
+        //watching.computeIfAbsent(s.getSessionId(), k -> ConcurrentHashMap.newKeySet()).add(uid);
+        watching.computeIfAbsent(s.getUid(), k -> ConcurrentHashMap.newKeySet()).add(uid);
+    }
+
+    public boolean isContactOf(String ownerUid, String viewerUid) {
+        return watchedBy(bestReadySession(viewerUid).orElse(null)).contains(ownerUid);
+    }
+
+    // Additional helpers for presence probes & group routing
+    public Set<String> watchedBy(Session s) {
+        return watching.getOrDefault(s.getSessionId(), Set.of());
     }
 
     /**
@@ -191,8 +222,28 @@ public final class SessionRegistry {
      * @param userId The ID of the user in question
      * @return The Set of those online sessions who are interested
      */
-    public Set<Session> interestedIn(String userId) {
-        return interest.getOrDefault(userId, Set.of());
+    public Set<Session> interestedInLegacy(String userId) {
+        //return interest.getOrDefault(userId, Set.of());
+        return null;
+    }
+
+    public Set<Session> interestedIn(String targetUid) {
+        Set<String> watcherUids = interest.get(targetUid);
+        if (watcherUids == null || watcherUids.isEmpty()) {
+            return Collections.emptySet();
+        }
+
+        Set<Session> liveWatcherSessions = ConcurrentHashMap.newKeySet();
+
+        for (String watcherUid : watcherUids) {
+            // Resolve the live sessions for this watcher right now
+            List<Session> sessions = readySessions(watcherUid);
+            if (sessions != null && !sessions.isEmpty()) {
+                liveWatcherSessions.addAll(sessions);
+            }
+        }
+
+        return liveWatcherSessions;
     }
 
     public Set<Session> sessionsOf(String userId) {

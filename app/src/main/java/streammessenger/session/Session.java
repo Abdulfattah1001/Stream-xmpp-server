@@ -6,18 +6,22 @@ import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import java.util.logging.Logger;
 
 import streammessenger.exception.StreamException;
 import streammessenger.xep.sm.StreamManagementState;
+import streammessenger.xep.sm.UnackedStanza;
 
 
 /*
@@ -69,6 +73,14 @@ public class Session {
 
     private static final Logger logger = Logger.getLogger(Session.class.getName());
 
+    private volatile boolean ready;                    // bound + SM enabled/resumed
+    private volatile boolean everAuthenticated;
+    private final AtomicBoolean activated = new AtomicBoolean();
+    private volatile List<UnackedStanza> pendingRetransmit = List.of();
+    private volatile Consumer<Session> activationHook = s -> {};
+    private volatile long awaitingAckSince = 0;        // 0 = not waiting
+    private static final long ACK_TIMEOUT_MS = 20_000;
+
     // -------------------------------------------------------------------------
     // Immutable identity - set at construction, never change
     // -------------------------------------------------------------------------
@@ -102,6 +114,7 @@ public class Session {
 
     private volatile boolean indexed = true;
     private volatile Set<String> indexedContacts = Set.of();
+    private volatile boolean clientActive = false;          // false until the client explicitly sends <active/>
 
 
     // -------------------------------------------------------------------------
@@ -142,10 +155,28 @@ public class Session {
         this.deviceId = deviceId;
     }
 
+    public boolean isReady() { return ready && state.get() == SessionState.AUTHENTICATED; }
+    public void setReady(boolean r) { this.ready = r; }
+
+    public void setSessionState(SessionState ns) {
+        SessionState old = state.getAndSet(ns);
+        if (ns == SessionState.AUTHENTICATED) everAuthenticated = true;
+        logger.fine("Session uid=" + sessionId + " state: " + old + " → " + ns);
+    }
+
     // =========================================================================
     // XML Write Operations
     // ALL output to the client goes through writeXML()
     // =========================================================================
+
+    public void setClientActive(boolean active) { this.clientActive = active; }
+    public boolean isClientActive() { return clientActive; }
+
+    /** Identifies traffic that can be safely dropped while the client is backgrounded */
+    private static boolean deferrable(String xml) {
+        return xml.startsWith("<presence") || xml.contains("urn:xmpp:profile-sync:1")
+                || xml.contains("http://jabber.org/protocol/chatstates");
+    }
 
     /**
      * Writes raw XML to the client.
@@ -159,7 +190,7 @@ public class Session {
      * @param xml The complete XML string to send
      * @return true if written successfully, false if the socket is broken
      */
-    public boolean writeXML(String xml) {
+    public boolean writeXMLLegacy(String xml) {
         writeLock.lock();
         try {
             OutputStream os = resolveOutputStream();
@@ -171,7 +202,7 @@ public class Session {
             // If SM is active and this looks like a stanza (not a SM control frame),
             // add to unacked queue before sending
             if (smState != null && smState.isEnabled() && isStanza(xml)) {
-                smState.trackOutbound(xml);
+                smState.trackOutbound(xml, 0);
             }
 
             OutputStreamWriter writer = new OutputStreamWriter(os, StandardCharsets.UTF_8);
@@ -188,6 +219,67 @@ public class Session {
         } finally {
             writeLock.unlock();
         }
+    }
+
+
+    /** durable stanza: tracked in SM with its DB seq. */
+    public boolean writeDurable(String xml, long dbSeq) { return write(xml, true, dbSeq); }
+    public boolean writeXML(String xml)                 { return write(xml, true, 0); }
+    /** SM retransmit / control: never re-numbered, never re-tracked. */
+    public boolean writeRaw(String xml)                 { return write(xml, false, 0); }
+
+    public void setUid(String uid) {
+        jid = uid;
+    }
+
+    private boolean write(String xml, boolean track, long dbSeq) {
+        //TODO: Prevents if (!clientActive && deferrable(xml)) return true;
+        writeLock.lock();
+        try {
+            OutputStream os = resolveOutputStream();
+            if (os == null) {
+                closeQuietly();
+                return false;
+            }
+
+            // If SM is active and this looks like a stanza (not a SM control frame),
+            // add to unacked queue before sending
+            if (track && smState != null && smState.isEnabled() && isStanza(xml)) {
+                smState.trackOutbound(xml, dbSeq);
+            }
+
+            OutputStreamWriter writer = new OutputStreamWriter(os, StandardCharsets.UTF_8);
+            writer.write(xml);
+            writer.flush();
+            touchActivity();
+            return true;
+        } catch (IOException e) { return false; }
+        finally { writeLock.unlock(); }
+    }
+
+    public int inFlightDurable() { return smState == null ? 0 : smState.getDurableUnackedCount(); }
+    public List<Long> processAck(long h) {
+        return smState == null ? List.of() : smState.processClientAck(h);
+    }
+
+    /** Any inbound element proves the peer is alive. */
+    public void markInbound() { awaitingAckSince = 0; lastActivity.set(System.currentTimeMillis()); }
+
+    /** Called on every inbound element after READY. Retransmit first (keeps seq numbering), then pump. */
+    public void onClientActive() {
+        if (!ready || !activated.compareAndSet(false, true)) return;
+        for (UnackedStanza u : pendingRetransmit) writeRaw(u.xml());
+        pendingRetransmit = List.of();
+        activationHook.accept(this);
+    }
+
+
+    public void setActivationHook(Consumer<Session> activationHook) {
+        this.activationHook = activationHook;
+    }
+
+    public void setPendingRetransmit(List<UnackedStanza> pendingRetransmit) {
+        this.pendingRetransmit = pendingRetransmit;
     }
 
     /**
@@ -256,9 +348,9 @@ public class Session {
      */
     public void enableStreamManagement(String smId, boolean resumable) {
         this.smState = new StreamManagementState(smId, resumable);
+        startStreamManagement();
         logger.info("Stream management enabled sessionId=" + sessionId
                 + " smId=" + smId + " resumable=" + resumable);
-        startStreamManagement();
     }
 
     /**
@@ -281,7 +373,7 @@ public class Session {
      *
      * @param h The number of stanzas the client has processed
      */
-    public void processAck(long h) {
+    public void processAckOld(long h) {
         if (smState != null) {
             smState.processClientAck(h);
         }
@@ -310,15 +402,34 @@ public class Session {
     }
 
     public boolean isIndexed() { return indexed; }
-    private void checkAckRequirement() {
+    /*private void checkAckRequirement() {
         long current = System.currentTimeMillis();
         // Only send <r/> if they've been idle AND we actually have stanzas to ack
         /*if ((current - lastActivity.get() >= 15000) && smState.getUnackedCount() > 0) {
             writeXML("<r xmlns='urn:xmpp:sm:3'/>");
             logger.info("Sent <r/>");
-        }*/
+        }
         writeXML("<r xmlns='urn:xmpp:sm:3'/>");
         logger.info("sent <r/>");
+    }*/
+
+    /** Replaces old checkAckRequirement – this is the half-open-socket detector. */
+    private void checkAckRequirement() {
+        if (isClosed()) return;
+        long now = System.currentTimeMillis();
+        if (awaitingAckSince != 0) {
+            if (now - awaitingAckSince > ACK_TIMEOUT_MS) {
+                logger.warning("No reply to <r/> for " + (now - awaitingAckSince) + "ms, dropping " + sessionId);
+                closeQuietly();                       // -> cleanup -> SM limbo / requeue
+            }
+            return;
+        }
+        if (write("<r xmlns='urn:xmpp:sm:3'/>", false, 0)) {
+            logger.info("<r> sent ....");
+            awaitingAckSince = now;
+        } else {
+            closeQuietly();
+        }
     }
     /**
      * Returns the number of stanzas received from the client since SM was enabled.
@@ -336,10 +447,7 @@ public class Session {
         return state.get();
     }
 
-    public void setSessionState(SessionState newState) {
-        SessionState old = state.getAndSet(newState);
-        logger.fine("Session uid=" + sessionId + " state: " + old + " → " + newState);
-    }
+
 
     /**
      * Atomic compare-and-set for state transitions.

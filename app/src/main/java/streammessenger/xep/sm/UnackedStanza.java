@@ -19,12 +19,13 @@ package streammessenger.xep.sm;
 public record UnackedStanza(
         long seqNum,
         String xml,
-        long sentAt
+        long sentAt,
+        long dbSeq
 ) {
     /**
      * Convenience constructor that sets sentAt to now.
      */
     public UnackedStanza(long seqNum, String xml) {
-        this(seqNum, xml, System.currentTimeMillis());
+        this(seqNum, xml, System.currentTimeMillis(), 0);
     }
 }

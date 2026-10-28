@@ -1,7 +1,5 @@
 package streammessenger.stanza;
 
-import org.slf4j.LoggerFactory;
-
 import javax.xml.namespace.QName;
 import javax.xml.stream.XMLEventReader;
 import javax.xml.stream.XMLStreamException;
@@ -21,7 +19,6 @@ import java.util.logging.Logger;
 import streammessenger.db.DatabaseManager;
 import streammessenger.metrics.ServerMetrics;
 import streammessenger.push.PushNotificationService;
-import streammessenger.repository.MessageRepository;
 import streammessenger.security.DeliveryService;
 import streammessenger.session.Session;
 import streammessenger.session.SessionRegistry;
@@ -144,7 +141,6 @@ public final class EncryptedMessageHandler implements StanzaHandler {
     private static final String MESSAGE_CORRECTION = "urn:xmpp:message-correct:0";
     private static final String REPLY_NS = "urn:xmpp:reply:0";
     private static final String CALL_NS = "urn:xmpp:call-invites:0";
-    private static final org.slf4j.Logger log = LoggerFactory.getLogger(EncryptedMessageHandler.class);
 
     private final SessionRegistry registry;
     private final DatabaseManager db;
@@ -166,9 +162,10 @@ public final class EncryptedMessageHandler implements StanzaHandler {
     public EncryptedMessageHandler(SessionRegistry registry,
                           DatabaseManager db,
                           ServerMetrics metrics, ReactionHandler reactionHandler, CRDTNoteHandler crdtNoteHandler,
-                                   MessageRepository repository, DeliveryService deliveryService) {
+                                   DeliveryService deliveryService) {
         this.registry = registry; this.db       = db;
-        this.metrics  = metrics; this.delivery = deliveryService;
+        this.metrics  = metrics;
+        this.delivery = deliveryService;
         this.reactionHandler = reactionHandler;
         this.crdtNoteHandler = crdtNoteHandler;
     }
@@ -226,20 +223,8 @@ public final class EncryptedMessageHandler implements StanzaHandler {
 
         if (parsed.isDeleted()) {
             routeDeletedMessage(parsed, session, toContactId, id);
-            /*String stanza = String.format(
-                    "<message from='%s' to='%s' type='chat'>" +
-                            "<delete xmlns='urn:xmpp:delete:0' id='%s'/>" +
-                            "</message>",
-                    escapeXml(session.getContactId()),
-                    escapeXml(toContactId),
-                    parsed.deletedMessageId()
-            );
-            registry.getByUserId(toContactId).ifPresent(s -> {
-                if(s.isAuthenticated()) s.writeXML(stanza);
-            });*/
             return;
         }
-
 
         if(parsed.isCallType()) {
             handelCalls(parsed, id, session, toContactId);
@@ -247,14 +232,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         }
 
         if(parsed.isRetry()) {
-            String xml = String.format("""
-                    <message id='%s' from='%s' to='%s'>
-                        <retry xmlns='urn:xmpp:e2ee:0' id='%s'/>
-                    </message>
-                    """, id, session.getUid(), toContactId, parsed.retry());
-            registry.getByUserId(toContactId).ifPresent(s -> {
-                if(s.isAuthenticated()) s.writeXML(xml);
-            });
+            handleRetryMessage(parsed, session, toContactId, id);
             return;
         }
 
@@ -279,6 +257,8 @@ public final class EncryptedMessageHandler implements StanzaHandler {
             case "ended" -> handleEnded(parsed, id, caller, toContactId);
 
             case "accept" -> handleCallAccept(parsed, id, caller, toContactId);
+
+            case "reject"   -> { logger.info("Handling call rejected state");}
         }
     }
 
@@ -338,7 +318,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                 // TODO: Updates DB for the callee till they come online
                 logger.info("Call missed (timeout): "+sid);
 
-                boolean delivered = false;
+                boolean delivered;
                 Optional<Session> callee = registry.getByUserId(toContactId);
                 if(callee.isPresent() && callee.get().isAuthenticated()) {
                     delivered = callee.get().writeXML(String.format("""
@@ -422,8 +402,6 @@ public final class EncryptedMessageHandler implements StanzaHandler {
 
         CallState state = activeCalls.remove(parsed.callId());
 
-        logger.info("Determining the initiator of the call end action");
-
         ScheduledFuture<?> timeout = ringTimeout.remove(parsed.callId());
         if(timeout != null) timeout.cancel(false);
 
@@ -431,40 +409,37 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                 ? System.currentTimeMillis() - state.startedAt()
                 : 0;
 
-        int durationSeconds = (int) (durationMs / 1000);
+        //int durationSeconds = (int) (durationMs / 1000);
         // TODO: Updates the DB record
 
-        logger.info("Call duration is: "+durationSeconds);
-
-        String i = initiator.getUid();
-        String callerId = state.callerId();
-
-        if(i.equals(callerId)) {
-            logger.info("The caller ended the call");
-        }else {
-            logger.info("The callee ended the call");
-        }
 
         String stanza =  String.format("""
                             <message type='chat' from='%s' to='%s' id='%s'>
                                 <call xmlns='urn:xmpp:call:1' calleeId='%s' callerId='%s' sid='%s' action='ended' media='video' duration='%d' started-at='%d' status='COMPLETED'/>
                             </message>
                             """,
-                state.callerId(), // This way the client can render them as either incoming or outgoing based on the sender uid and the local uid
+                Objects.requireNonNull(state).callerId(), // This way the client can render them as either incoming or outgoing based on the sender uid and the local uid
                 state.calleeId(),
                 state.calleeId(), state.callerId(),
                 messageId, // This way, if the client receives the initiate stanza before accepting the call, the same message would be updated later
                 parsed.callId(),
                 durationMs,
                 state.startedAt());
+        if(!delivery.enqueue(state.callerId(), state.calleeId(), messageId, "chat", stanza)) {
+            logger.info("TO BE RETRIED");
+        }
+
+        if(!delivery.enqueue(state.calleeId(), state.callerId(), messageId, "chat", stanza)) {
+            logger.info("TO BE RETRIED");
+        }
         // Send to all participant
-        registry.getByUserId(state.callerId())
+        /*registry.getByUserId(state.callerId())
                 .filter(Session::isAuthenticated)
                 .ifPresent(s -> s.writeXML(stanza));
 
         registry.getByUserId(state.calleeId())
                 .filter(Session::isAuthenticated)
-                .ifPresent(s -> s.writeXML(stanza));
+                .ifPresent(s -> s.writeXML(stanza));*/
     }
 
     // =========================================================================
@@ -481,7 +456,6 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         String from = sender.getUserId();*/
 
         if (db.isBlocked(toRaw, sender.getUid())) {
-            logger.info("BLOCKED USER");
             sendServerReceipt(sender, messageId);
             return;
         }  // silently accepted
@@ -496,7 +470,17 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         }
 
         metrics.messageSent();
-        sendServerReceipt(sender, messageId);            // idempotent; if lost, client retries same id and gets it again
+        // idempotent; if lost, client retries same id and gets it again
+        if(parsed.isDeleted()) {
+            // Deleted message stanza
+            sendServerReceipt(sender,parsed.deletedMessageId());
+        } else if(parsed.replaceId() != null) {
+            // Edited message stanza
+            sendServerReceipt(sender, parsed.replaceId());
+        } else {
+            // Normal message stanza
+            sendServerReceipt(sender, messageId);
+        }
     }
 
     private void routeDeletedMessage(ParsedMessage p, Session sender, String toContactId, String messageId) {
@@ -517,6 +501,19 @@ public final class EncryptedMessageHandler implements StanzaHandler {
 
         metrics.messageSent();
         sendServerReceipt(sender, messageId);
+    }
+
+    private void handleRetryMessage(ParsedMessage p, Session sender, String toContactId, String messageId) {
+        String xml = String.format("""
+                    <message id='%s' from='%s' to='%s'>
+                        <retry xmlns='urn:xmpp:e2ee:0' id='%s'/>
+                    </message>
+                    """, messageId, sender.getUid(), toContactId, p.retry());
+        if(!delivery.enqueue(toContactId, sender.getUid(), messageId, "chat", xml)) {
+            logger.info("Retry message to be retried");
+            return;
+        }
+        metrics.messageSent();
     }
 
     /**
@@ -675,18 +672,11 @@ public final class EncryptedMessageHandler implements StanzaHandler {
 
                     // E2EE encrypted payload
                     if ("encrypted".equals(name) && E2EE_NS.equals(ns)) {
-                        iv              = getAttr(child, "iv");
                         msgType         = getAttr(child, "msg_type");
-                        mediaStorageKey = getAttr(child, "storage_key");
                         mediaUrl        = getAttr(child, "media_url");
                         mimeType        = getAttr(child, "mime");
                         String size     = getAttr(child, "size");
                         identityKey     = getAttr(child, "identity_key");
-
-                        if (size != null) {
-                            try { fileSizeBytes = Long.parseLong(size); }
-                            catch (NumberFormatException ignored) {}
-                        }
 
                         encryptedContent = readText(reader);
                         depth--; // readText consumed the end element
@@ -712,7 +702,6 @@ public final class EncryptedMessageHandler implements StanzaHandler {
 
                     // Edited stanza
                     else if("replace".equals(name) && MESSAGE_CORRECTION.equals(ns)){
-                        logger.info("Processing replace message");
                         replaceId = getAttr(child, "id");
                     }
 

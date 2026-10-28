@@ -80,7 +80,6 @@ public final class ReactionHandler implements StanzaHandler {
     public void handle(StartElement element,
                         XMLEventReader reader,
                         Session session) {
-        logger.info("Handling reactions");
         if (!session.isAuthenticated()) {
             consumeElement(reader);
             return;
@@ -93,8 +92,6 @@ public final class ReactionHandler implements StanzaHandler {
             consumeElement(reader);
             return;
         }
-
-        logger.info("Reaction action is "+req.action() + " and the emoji is "+req.reaction());
 
         switch (req.action()) {
             case "add"    -> handleAddReaction(req, session);

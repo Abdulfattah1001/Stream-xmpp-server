@@ -34,7 +34,6 @@ import streammessenger.features.CollaborativeNoteHandler;
 import streammessenger.group.handler.GroupStanzaHandler;
 import streammessenger.metrics.ServerMetrics;
 import streammessenger.mutlidevice.MultiDeviceMessageHandler;
-import streammessenger.repository.MessageRepository;
 import streammessenger.roster.RosterManager;
 import streammessenger.security.DeliveryService;
 import streammessenger.service.PresenceService;
@@ -118,12 +117,11 @@ public final class XMPPStreamProcessor {
         this.multiDeviceHandler = multiDeviceMessageHandler;
 
         this.mucDomain = "conference"+config.getDomainName();
-        EncryptedMessageHandler encryptedMessageHandler = new EncryptedMessageHandler(registry, db, metrics, reactionHandler, crdtNoteHandler, new MessageRepository(pool), delivery);
+        EncryptedMessageHandler encryptedMessageHandler = new EncryptedMessageHandler(registry, db, metrics, reactionHandler, crdtNoteHandler, delivery);
 
         // Build handler registry - one instance per handler, shared across all connections
         this.handlers = new HashMap<>();
         this.handlers.put("auth",     new AuthHandler(authManager));
-        //TODO: Not encrypted message:this.handlers.put("message",  new MessageHandler(registry, db, metrics));
         this.handlers.put("message", encryptedMessageHandler);
         this.handlers.put("presence", new PresenceHandler(registry, db));
         this.handlers.put("iq",       new IQHandler(db, registry, rosterManager, callHandler, collaborativeNoteHandler, crdtNoteHandler, config, pool, syncNode));
@@ -243,19 +241,13 @@ public final class XMPPStreamProcessor {
                 // Attempt resumption
                 // Returns true = session restored, ready for stanzas
                 // Returns false = client must do full auth
-                boolean resumed = smHandler.handleResume(
-                        element, reader, session);
+                boolean resumed = smHandler.handleResume(element, reader, session);
 
                 if (resumed) {
                     metrics.sessionAuthenticated();
                     logger.info("Session resumed via SM uid="
                             + session.getSessionId()
                             + " contactId=" + session.getContactId());
-
-                    // Deliver any offline messages that arrived
-                    // while the client was disconnected
-                    //deliverOfflineMessagesAfterResume(session);
-                    deliverPendingItems(session);
                 }
                 // If !resumed: loop continues, client sends SASL auth next
             }
@@ -555,319 +547,6 @@ public final class XMPPStreamProcessor {
                                 + e.getMessage());
                     }
                 });
-    }
-
-    /**
-     * After resource binding, deliver everything that was held for this user:
-     *  1. Offline messages (stored while they were logged out)
-     *  2. Pending subscription requests (friend requests received while offline)
-     * <p>
-     * These are delivered in order: subscriptions first (so roster is up to date)
-     * then messages (so they appear after the contact list is current).
-     */
-    private void deliverPendingItems(Session session) {
-        logger.info("delivering pending items ....");
-        String contactId = session.getContactId();
-        // 1. Deliver pending subscription requests
-        deliverPendingSubscriptions(session, contactId);
-
-        // 2. Deliver offline messages
-        deliverOfflineMessages(session, session.getUid());
-
-        // 3. Deliver offline receipts
-        deliverOfflineReceipts(session, contactId);
-
-        DatabaseManager.SyncBacklogResponse responses = db.getOptimizedSyncBacklog(session.getUid());
-
-        if(responses.groupSyncs() != null && !responses.groupSyncs().isEmpty()){
-            for(DatabaseManager.GroupSyncPayload payload : responses.groupSyncs()){
-                for(DatabaseManager.GroupEventDelta delta : payload.deltas()){
-                    String type = delta.eventType();
-                    SimpleJson json = SimpleJson.parse(delta.payload());
-                    long createdAt = delta.createdAt();
-                    switch (type){
-                        case "metadata_changed", "description_changed":
-                            session.writeXML(String.format("""
-                            <message id='%s' to='%s' from='%s' type='%s'>
-                                <system xmlns='urn:xmpp:group:0' timestamp='%b'>
-                                    <event type='description_changed' actor='%s'>
-                                        <description>%s</description>
-                                    </event>
-                                </system>
-                            </message>
-                            """, delta.eventId(), session.getResource(), payload.groupId()+"/"+delta.actorUid(), "groupchat", createdAt,
-                                    delta.actorUid(), json.getString("description")));
-                            break;
-                        case "name_changed":
-                            session.writeXML(String.format("""
-                            <message id='%s' to='%s' from='%s' type='%s'>
-                                <system xmlns='urn:xmpp:group:0' timestamp='%b'>
-                                    <event type='name_changed' actor='%s'>
-                                        <name>%s</name>
-                                    </event>
-                                </system>
-                            </message>
-                            """, delta.eventId(), session.getResource(), payload.groupId()+"/"+delta.actorUid(), "groupchat", createdAt,
-                                    delta.actorUid(), json.getString("name")));
-                            break;
-                        case "avatar_changed":
-                            session.writeXML(String.format("""
-                            <message id='%s' to='%s' from='%s' type='%s'>
-                                <system xmlns='urn:xmpp:group:0' timestamp='%b'>
-                                    <event type='avatar_changed' actor='%s'>
-                                        <avatar_url>%s</avatar_url>
-                                    </event>
-                                </system>
-                            </message>
-                            """, delta.eventId(), session.getResource(), payload.groupId()+"/"+delta.actorUid(), "groupchat", createdAt,
-                                    delta.actorUid(), json.getString("avatar_url")));
-                            break;
-                        case "member_joined_via_link":
-                            session.writeXML(String.format("""
-                            <message id='%s' to='%s' from='%s' type='%s'>
-                                <system xmlns='urn:xmpp:group:0' timestamp='%b'>
-                                    <event type='member_joined_via_link' actor='%s' subject='%s'>
-                                        <member user_id='' jid='' avatar_url='' display_name='' display_status='' phone_number=''>%s</member>
-                                    </event>
-                                </system>
-                            </message>
-                            """, delta.eventId(), session.getResource(), payload.groupId()+"/"+delta.actorUid(), "groupchat", createdAt,
-                                    delta.actorUid(), delta.targetUid(),json.getString("avatar_url")));
-                            break;
-                        case "only_admins_edit":
-                            String xml = String.format("""
-                                    <message id='%s' to='%s' from='%s' type='%s'>
-                                        <system xmlns='urn:xmpp:group:0' timestamp='%b'>
-                                            <event type='only_admins_can_edit_info' actor='%s' subject='%s'>
-                                               <state>%b</state>
-                                            </event>
-                                        </system>
-                                    </message>
-                                    """,
-                                    delta.eventId(), session.getJid(), payload.groupId() +"/"+delta.actorUid(), "groupchat", createdAt,
-                                    delta.actorUid(), delta.targetUid(), json.getBoolean("only_admins_edit"));
-                            session.writeXML(xml);
-                            break;
-                        case "only_admins_send":
-                            String xml1 = String.format("""
-                                    <message id='%s' to='%s' from='%s' type='%s'>
-                                        <system xmlns='urn:xmpp:group:0' timestamp='%b'>
-                                            <event type='only_admins_can_send_message' actor='%s' subject='%s'>
-                                               <state>%b</state>
-                                            </event>
-                                        </system>
-                                    </message>
-                                    """,
-                                    delta.eventId(), session.getJid(), payload.groupId() +"/"+delta.actorUid(), "groupchat",createdAt,
-                                    delta.actorUid(), delta.targetUid(), json.getBoolean("only_admins_send"));
-                            logger.info(xml1);
-                            session.writeXML(xml1);
-                            break;
-                    }
-                    // Updates the last sync version for the user to prevent resending of already sent events
-                    db.updateGroupMemberLastSyncVersion(session.getUid(), payload.groupId(), payload.latestServerVersion());
-                }
-            }
-        }
-
-        // 5. Deliver pending event items
-        List<DatabaseManager.OfflineMailEvent> events = db.getOfflineMailEvents(session.getUid());
-        if(events.isEmpty()){
-            logger.info("Mail event is empty");
-        }else{
-            for(DatabaseManager.OfflineMailEvent event: events){
-                String id = UUID.randomUUID().toString();
-                SimpleJson json = SimpleJson.parse(event.payload());
-                StringBuilder sb = new StringBuilder(String.format("<message from='%s' to='%s' id='%s'>", event.senderId(), session.getJid(), id));
-                sb.append("<event xmlns='http://jabber.org/protocol/pubsub#event'>");
-                sb.append("<items node='urn:xmpp:profile-metadata'>");
-                sb.append("<item id='current'>");
-                sb.append("<profile xmlns='metadata:ns'>");
-                if(json.hasKey("avatar_url")) sb.append(String.format("<avatar_url>%s</avatar_url>", json.getString("avatar_url")));
-                if(json.hasKey("bio")) sb.append(String.format("<bio>%s</bio>", json.getString("bio")));
-                if(json.hasKey("display_name")) sb.append(String.format("<display_name>%s</display_name>", json.getString("display_name")));
-                sb.append("</profile>");
-                sb.append("</item>");
-                sb.append("</items>");
-                sb.append("</event>");
-                sb.append("</message>");
-
-                String xml = sb.toString();
-                logger.info("Final xml stanza to sent is: "+xml);
-                session.writeXML(xml);
-            }
-        }
-
-        /*List<DatabaseManager.Note> notes = db.fetchUserNotes(session.getUid());
-
-        if(notes.isEmpty()){
-            logger.info("Notes is empty for this user");
-        }else{
-            for(DatabaseManager.Note nt : notes){
-                session.writeXML(String.format("""
-                        <message type='crdt'>
-                        <crdt xmlns='%s' action='invited'>
-                        <note_id>%s</note_id>
-                        <title>%s</title>
-                        <inviter>%s</inviter>
-                        <conversation_id>%s</conversation_id>
-                        </crdt>
-                        </message>
-                        """, CRDT_NS, nt.noteId(), nt.title(), nt.creatorId(), nt.conversationId()));
-            }
-        }*/
-
-    }
-
-
-    /**
-     * Delivers offline messages stored while the user was disconnected.
-     * <p>
-     * Messages are delivered with XEP-0203 Delayed Delivery timestamps
-     * so the client knows when they were originally sent.
-     * <p>
-     * Example:
-     *   <message from='bob@domain' to='alice@domain'>
-     *     <body>Hello!</body>
-     *     <delay xmlns='urn:xmpp:delay'
-     *            from='domain.com'
-     *            stamp='2024-01-15T10:30:00Z'/>
-     *   </message>
-     */
-    private void deliverOfflineMessages(Session session, String contactId) {
-        List<DatabaseManager.OfflineMessage> messages = db.fetchOfflineMessages(contactId);
-
-        if (messages.isEmpty()) return;
-
-        logger.info("Delivering " + messages.size() + " offline messages to " + contactId);
-
-        for (DatabaseManager.OfflineMessage msg : messages) {
-            // Format timestamp as XEP-0082 datetime string
-            String timestamp = formatTimestamp(msg.createdAt());
-            String type = msg.type();
-
-            if("chat".equals(type)){
-                String stanza = String.format(
-                        "<message id='%s' from='%s' to='%s' type='chat'>" +
-                                "<encrypted xmlns='%s' msg_type='%s' iv=''>%s</encrypted>" +
-                                "<request xmlns='%s'/>" +
-                                "<delay xmlns='urn:xmpp:delay' from='%s' stamp='%s'/>" +
-                                "</message>",
-                        escapeXml(msg.messageId()),
-                        escapeXml(msg.fromJid()),
-                        escapeXml(contactId),
-                        E2EE_NS,
-                        escapeXml(msg.messageType()),
-                        escapeXml(msg.body()),
-                        RECEIPTS_NS,
-                        escapeXml(extractDomain(contactId)),
-                        timestamp
-                );
-                boolean sent = session.writeXML(stanza);
-
-                if(!sent){
-                    db.storeEncryptedMessage(
-                            msg.fromJid(),
-                            contactId,
-                            msg.messageId(),
-                            "text",
-                            msg.body(),
-                            UUID.randomUUID().toString(),
-                            "",
-                            "",
-                            "",
-                            0,
-                            ""
-                    );
-                }
-            }else {
-                String stanza = String.format(
-                        "<message id='%s' from='%s' to='%s' type='groupchat'>" +
-                                "<body xmlns='%s' msg_type='%s' iv=''>%s</body>" +
-                                "<request xmlns='%s'/>" +
-                                "<delay xmlns='urn:xmpp:delay' from='%s' stamp='%s'/>" +
-                                "</message>",
-                        escapeXml(msg.messageId()),
-                        escapeXml(msg.groupId()+"/"+msg.fromJid()),
-                        escapeXml(contactId),
-                        E2EE_NS,
-                        escapeXml(msg.messageType()),
-                        escapeXml(msg.body()),
-                        RECEIPTS_NS,
-                        escapeXml(extractDomain(contactId)),
-                        timestamp
-                );
-
-                boolean sent = session.writeXML(stanza);
-
-                if(!sent){
-                    db.storeEncryptedMessage(
-                            msg.fromJid(),
-                            contactId,
-                            msg.messageId(),
-                            "text",
-                            msg.body(),
-                            UUID.randomUUID().toString(),
-                            "",
-                            "",
-                            "",
-                            0,
-                            ""
-                    );
-                }
-            }
-        }
-    }
-
-    private void deliverOfflineReceipts(Session session, String contactId){
-        String id = contactId;
-        if(contactId.contains("@")) id = contactId.split("@")[0];
-        List<DatabaseManager.OfflineReceipt> receipts = db.getOfflineReceipt(id);
-
-        if (receipts.isEmpty()) return;
-
-        logger.info("Delivering " + receipts.size() + " offline receipts to " + contactId);
-
-        for(DatabaseManager.OfflineReceipt rec : receipts){
-            session.writeXML(String.format(
-                    "<message id='%s' from='%s' to='%s'>" +
-                            "<%s xmlns='%s' id='%s'/>" +
-                            "</message>",
-                    UUID.randomUUID(),
-                    escapeXml(session.getContactId()),
-                    escapeXml(rec.toUid()),
-                    rec.receiptType(), // "received" or "displayed"
-                    RECEIPTS_NS,
-                    escapeXml(rec.messageId())
-            ));
-        }
-    }
-
-
-    /**
-     * Delivers pending subscription requests (friend requests received while offline).
-     * <p>
-     * Example: Bob sent Alice a friend request while Alice was offline.
-     * When Alice logs in and binds, she receives Bob's subscribe request.
-     */
-    private void deliverPendingSubscriptions(Session session, String contactId) {
-        List<DatabaseManager.PendingSubscription> pending =
-                db.fetchPendingSubscriptions(contactId);
-
-        if (pending.isEmpty()) return;
-
-        logger.info("Delivering " + pending.size()
-                + " pending subscriptions to " + contactId);
-
-        for (DatabaseManager.PendingSubscription sub : pending) {
-            String stanza = String.format(
-                    "<presence type='%s' from='%s' to='%s'/>",
-                    escapeXml(sub.type()),
-                    escapeXml(sub.fromJid()),
-                    escapeXml(contactId)
-            );
-            session.writeXML(stanza);
-        }
     }
 
 

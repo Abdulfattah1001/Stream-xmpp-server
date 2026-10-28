@@ -20,7 +20,6 @@ import streammessenger.session.SessionRegistry;
 import streammessenger.stanza.PrivacyHandler;
 
 public final class PresenceService {
-    private static final org.slf4j.Logger log = LoggerFactory.getLogger(PresenceService.class);
     private final Logger logger = Logger.getLogger(PresenceService.class.getName());
     private static final long OFFLINE_GRACE_MS = 8_000;     // absorbs mobile reconnect flapping
     private static final int  PUSH_CAP = 2_000;             // above this, watchers pull instead of being pushed

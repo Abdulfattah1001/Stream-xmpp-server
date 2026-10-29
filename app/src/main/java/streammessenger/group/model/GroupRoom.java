@@ -13,7 +13,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * One instance per group. Lives in GroupRegistry while the room is active.
  * Contains:
  *   - Static config (groupId, jid, name, settings)
- *   - Dynamic occupant list (users currently online in the room)
+ *   - Dynamic occupant / members list (users currently online in the room)
  * <p>
  * Thread safety:
  *   - occupants: ConcurrentHashMap (lock-free reads)

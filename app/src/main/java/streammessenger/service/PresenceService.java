@@ -96,7 +96,7 @@ public final class PresenceService {
         }
     }
 
-    private boolean canSeeLastSeen(String ownerUid, String viewerUid) {
+    public boolean canSeeLastSeen(String ownerUid, String viewerUid) {
         PrivacyHandler.Privacy p = db.getPrivacy(ownerUid).orElseGet(PrivacyHandler.Privacy::defaults);
         // 1. per-user exceptions (ALLOW / DENY) win; 2. otherwise everyone/contacts/nobody
         for (var ex : db.getPrivacyExceptions(ownerUid)) {

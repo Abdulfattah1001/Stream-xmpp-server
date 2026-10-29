@@ -7,8 +7,10 @@ import java.io.OutputStreamWriter;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -20,6 +22,7 @@ import java.util.function.Consumer;
 import java.util.logging.Logger;
 
 import streammessenger.exception.StreamException;
+import streammessenger.muc1.SessionGroupState;
 import streammessenger.xep.sm.StreamManagementState;
 import streammessenger.xep.sm.UnackedStanza;
 
@@ -113,6 +116,7 @@ public class Session {
     private ScheduledFuture<?> ackTaskHandle;
 
     private volatile boolean indexed = true;
+    private final Map<String, SessionGroupState> groupStates = new ConcurrentHashMap<>();
     private volatile Set<String> indexedContacts = Set.of();
     private volatile boolean clientActive = false;          // false until the client explicitly sends <active/>
 
@@ -178,6 +182,9 @@ public class Session {
                 || xml.contains("http://jabber.org/protocol/chatstates");
     }
 
+
+    /** durable stanza: tracked in SM with its DB seq. */
+    public boolean writeDurable(String xml, long dbSeq) { return write(xml, true, dbSeq); }
     /**
      * Writes raw XML to the client.
      * <p>
@@ -190,43 +197,11 @@ public class Session {
      * @param xml The complete XML string to send
      * @return true if written successfully, false if the socket is broken
      */
-    public boolean writeXMLLegacy(String xml) {
-        writeLock.lock();
-        try {
-            OutputStream os = resolveOutputStream();
-            if (os == null) {
-                closeQuietly();
-                return false;
-            }
 
-            // If SM is active and this looks like a stanza (not a SM control frame),
-            // add to unacked queue before sending
-            if (smState != null && smState.isEnabled() && isStanza(xml)) {
-                smState.trackOutbound(xml, 0);
-            }
-
-            OutputStreamWriter writer = new OutputStreamWriter(os, StandardCharsets.UTF_8);
-            writer.write(xml);
-            writer.flush();
-            touchActivity();
-            return true;
-
-        } catch (IOException e) {
-            logger.warning("Write failed sessionId=" + sessionId + ": " + e.getMessage());
-            // Critical fix
-            closeQuietly();
-            return false;
-        } finally {
-            writeLock.unlock();
-        }
-    }
-
-
-    /** durable stanza: tracked in SM with its DB seq. */
-    public boolean writeDurable(String xml, long dbSeq) { return write(xml, true, dbSeq); }
     public boolean writeXML(String xml)                 { return write(xml, true, 0); }
     /** SM retransmit / control: never re-numbered, never re-tracked. */
     public boolean writeRaw(String xml)                 { return write(xml, false, 0); }
+
 
     public void setUid(String uid) {
         jid = uid;
@@ -251,13 +226,19 @@ public class Session {
             OutputStreamWriter writer = new OutputStreamWriter(os, StandardCharsets.UTF_8);
             writer.write(xml);
             writer.flush();
-            touchActivity();
             return true;
         } catch (IOException e) { return false; }
         finally { writeLock.unlock(); }
     }
 
     public int inFlightDurable() { return smState == null ? 0 : smState.getDurableUnackedCount(); }
+
+    /**
+     * Processes a client acknowledgment (<a h='N'/>).
+     * Removes all stanzas up to sequence number N from the unacked queue.
+     *
+     * @param h The number of stanzas the client has processed
+     */
     public List<Long> processAck(long h) {
         return smState == null ? List.of() : smState.processClientAck(h);
     }
@@ -367,17 +348,6 @@ public class Session {
         return smState;
     }
 
-    /**
-     * Processes a client acknowledgment (<a h='N'/>).
-     * Removes all stanzas up to sequence number N from the unacked queue.
-     *
-     * @param h The number of stanzas the client has processed
-     */
-    public void processAckOld(long h) {
-        if (smState != null) {
-            smState.processClientAck(h);
-        }
-    }
 
     /**
      * Records that the server has received one more stanza from the client.
@@ -486,6 +456,18 @@ public class Session {
     // =========================================================================
     // Getters and setters
     // =========================================================================
+
+    public SessionGroupState getGroupState(String groupId) {
+        return groupStates.get(groupId);
+    }
+
+    public void setGroupState(String groupId, SessionGroupState state) {
+        groupStates.put(groupId, state);
+    }
+
+    public Iterable<String> getActiveGroups() {
+        return groupStates.keySet();
+    }
 
     public String getSessionId() { return sessionId; }
 

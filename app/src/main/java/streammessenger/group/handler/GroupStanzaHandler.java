@@ -67,8 +67,6 @@ public final class GroupStanzaHandler implements StanzaHandler {
     private final GroupService groupService;
     private final GroupMessageRouter messageRouter;
     private final GroupSyncService syncService;
-    private final SessionRegistry sessionRegistry;
-    private final String groupDomain;
 
     public GroupStanzaHandler(GroupRepository repository,
                                 GroupService groupService,
@@ -80,13 +78,12 @@ public final class GroupStanzaHandler implements StanzaHandler {
         this.groupService  = groupService;
         this.messageRouter = messageRouter;
         this.syncService   = syncService;
-        this.sessionRegistry = registry;
-        this.groupDomain   = groupDomain;
     }
 
     @Override
     public void handle(StartElement element, XMLEventReader reader,
                         Session session) {
+        logger.info("Handling group services...");
         if (!session.isAuthenticated()) {
             consumeElement(reader);
             return;
@@ -225,6 +222,7 @@ public final class GroupStanzaHandler implements StanzaHandler {
                 p.maxMembers() > 0 ? p.maxMembers() : 256
         );
 
+        // Default group settings
         GroupSettings settings = repository.getSettings(group.groupId());
         GroupMember creator = repository.getMember(group.groupId(), group.creatorUserId());
         String response = String.format(
@@ -279,21 +277,6 @@ public final class GroupStanzaHandler implements StanzaHandler {
         GroupSystemEvent systemEvent = new GroupSystemEvent(GroupEventType.GROUP_CREATED, userId, userId, Instant.now());
         session.writeXML(buildSystemMessage(group.jid(), systemEvent, session.getUid()));
         logger.info("System message sent");
-
-        /*session.writeXML(String.format(
-            "<iq type='result' id='%s'>" +
-            "<group xmlns='%s' action='created'>" +
-            "<group_id>%s</group_id>" +
-            "<jid>%s</jid>" +
-            "<name>%s</name>" +
-            "<version>%d</version>" +
-            "</group></iq>",
-            escapeXml(iqId), GROUP_NS,
-            group.groupId(),
-            escapeXml(group.jid()),
-            escapeXml(group.name()),
-            group.stateVersion()
-        ));*/
     }
 
     private void handleAddMember(ParsedGroupIQ p, String iqId,

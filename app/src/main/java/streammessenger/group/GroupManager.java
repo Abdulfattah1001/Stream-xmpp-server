@@ -4,7 +4,6 @@ package streammessenger.group;
 import java.sql.*;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
 import java.util.logging.Logger;
 
 import streammessenger.db.ConnectionPool;
@@ -42,7 +41,6 @@ public final class GroupManager {
     private final DatabaseManager db;
     private final SessionRegistry registry;
     private final PushNotificationService pushService;
-
     public GroupManager(ConnectionPool pool,
                          DatabaseManager db,
                          SessionRegistry registry,
@@ -74,6 +72,7 @@ public final class GroupManager {
             String displayName,
             String avatarUrl,
             String role,          // owner | admin | member
+            String username,
             String joinedAt,
             boolean muted
     ) {}
@@ -170,10 +169,10 @@ public final class GroupManager {
 
     /**
      * Routes an encrypted group message to all group members.
-     *
+     * <p>
      * Online members: direct XMPP delivery
      * Offline members: stored in messages table + push notification
-     *
+     * <p>
      * The message is sent once to the server, then the server
      * fans it out to all N members. Client sends it only once.
      */
@@ -429,6 +428,7 @@ public final class GroupManager {
                             rs.getString("display_name"),
                             rs.getString("avatar_url"),
                             rs.getString("role"),
+                            rs.getString("username"),
                             rs.getString("joined_at"),
                             muted
                     ));

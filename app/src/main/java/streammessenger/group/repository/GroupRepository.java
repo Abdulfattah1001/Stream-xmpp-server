@@ -220,7 +220,7 @@ public final class GroupRepository {
 
     public GroupMember getMember(String groupId, String userId) {
         String sql = """
-            SELECT gm.user_id, gm.user_jid, u.phone_number, u.avatar_url, u.display_status, u.display_name,
+            SELECT gm.user_id, gm.user_jid, u.avatar_url, u.display_status, u.display_name,
                    gm.is_admin, gm.is_owner, gm.muted_until,
                    gm.joined_at, gm.added_by_user_id
             FROM group_members gm
@@ -236,6 +236,7 @@ public final class GroupRepository {
                 return mapMember(rs);
             }
         } catch (SQLException e) {
+            e.printStackTrace();
             return null;
         }
     }
@@ -1394,9 +1395,9 @@ public final class GroupRepository {
         return new GroupMember(
                 rs.getString("user_id"),
                 rs.getString("user_jid"),
-                rs.getString("phone_number"),
-                rs.getString("avatar_url"),
                 rs.getString("display_status"),
+                "",//rs.getString("phone_number"),
+                rs.getString("avatar_url"),
                 rs.getString("display_name"),
                 rs.getBoolean("is_owner"),
                 rs.getBoolean("is_admin"),

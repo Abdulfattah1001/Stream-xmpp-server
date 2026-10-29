@@ -207,6 +207,7 @@ public final class AuthManager {
         SessionTokenService.ValidatedToken validate = sessionTokenService.validate(rawToken);
 
         if(validate == null){
+            logger.info("Invalid credentials session attempt");
             recordFailure(clientIp);
             metrics.authFailure();
             session.setSessionState(SessionState.STARTTLS_NEGOTIATED);
@@ -224,10 +225,6 @@ public final class AuthManager {
         // Register in secondary index for message routing by userIds
         Set<String> contacts = db.contact(validate.userId());
         registry.bindAuthenticatedSession(validate.contactId(), session, contacts);
-        /*session.setActivationHook((s) -> {
-            delivery.arm(s);
-            presence.onUserOnline(s);
-        });*/
         metrics.sessionAuthenticated();
 
         logger.info("Authenticated:" +

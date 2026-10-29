@@ -8,7 +8,6 @@ import javax.xml.stream.events.Attribute;
 import javax.xml.stream.events.StartElement;
 import javax.xml.stream.events.XMLEvent;
 import java.util.List;
-import java.util.UUID;
 import java.util.logging.Logger;
 
 import streammessenger.db.DatabaseManager;
@@ -86,19 +85,21 @@ public final class StatusHandler implements StanzaHandler {
     public void handle(StartElement element,
                         XMLEventReader reader,
                         Session session) {
-
+        logger.info("Processing status uploads...");
         if (!session.isAuthenticated()) {
             sendError(session, null, "not-authorized");
             consumeElement(reader);
             return;
         }
 
+        session.touchActivity();
 
         String iqId  = getAttr(element, "id");
         String iqType = getAttr(element, "type");
 
         // Find the <status> child element
         StatusElement statusElement = parseStatusElement(reader);
+
         if (statusElement == null) {
             sendError(session, iqId, "bad-request");
             return;

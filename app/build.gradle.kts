@@ -48,6 +48,7 @@ dependencies {
     implementation("org.flywaydb:flyway-core:13.9.0")
 
     compileOnly("io.lettuce:lettuce-core:6.7.1.RELEASE")
+    implementation("com.github.ben-manes.caffeine:caffeine:3.3.1")
 }
 
 java {

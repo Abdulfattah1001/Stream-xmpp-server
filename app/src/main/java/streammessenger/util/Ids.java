@@ -8,7 +8,9 @@ public final class Ids {
     }
 
     private static String stripRes(String jid) {
-        return null;
+        if (jid == null) return null;
+        int slash = jid.indexOf('/');
+        return slash == -1 ? jid : jid.substring(0, slash);
     }
     
     public static String bareJid(String uid, String domain) { 

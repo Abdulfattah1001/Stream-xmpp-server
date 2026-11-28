@@ -16,16 +16,20 @@ package streammessenger.xep.sm;
  * sentAt: Wall clock time when the stanza was sent.
  *         Can be used to expire old unacked stanzas if desired.
  */
-public record UnackedStanza(
-        long seqNum,
-        String xml,
-        long sentAt,
-        long dbSeq
-) {
-    /**
-     * Convenience constructor that sets sentAt to now.
-     */
-    public UnackedStanza(long seqNum, String xml) {
-        this(seqNum, xml, System.currentTimeMillis(), 0);
-    }
+//public record UnackedStanza(
+//        long seqNum,
+//        String xml,
+//        long sentAt,
+//        long dbSeq
+//) {
+//    /**
+//     * Convenience constructor that sets sentAt to now.
+//     */
+//    public UnackedStanza(long seqNum, String xml) {
+//        this(seqNum, xml, System.currentTimeMillis(), 0);
+//    }
+//}
+
+public record UnackedStanza(long seqNum, String xml, long sentAt, long dbSeq, String groupId, long gseq) {
+    public boolean durable() { return dbSeq > 0 || groupId != null; }
 }

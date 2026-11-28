@@ -1,8 +1,11 @@
 package streammessenger.xep.sm;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -38,7 +41,10 @@ public final class StreamManagementState {
 
     // Maximum stanzas to hold in the unacked queue.
     // Beyond this, the oldest are dropped (client must reconnect fresh).
-    private static final int MAX_UNACKED_QUEUE_SIZE = 1000;
+    //private static final int MAX_UNACKED_QUEUE_SIZE = 1000;
+    private static final int MAX_UNACKED_QUEUE_SIZE = 2000;
+    private final AtomicInteger durableCount = new AtomicInteger();
+    private volatile boolean tainted;
 
     // SM session ID - used to match a resumption attempt to this state
     private final String smId;
@@ -78,6 +84,7 @@ public final class StreamManagementState {
                 + " resumable=" + resumable);
     }
 
+
     // =========================================================================
     // Outbound tracking
     // =========================================================================
@@ -88,60 +95,34 @@ public final class StreamManagementState {
      * <p>
      * Called by Session.writeXML() for every stanza (not SM control frames).
      */
-    public void trackOutboundOld(String xml) {
+    /** @return false if a DURABLE stanza had to be evicted (caller drops the session). */
+    public boolean trackOutbound(String xml, long dbSeq, String groupId, long gseq) {
         long seq = outboundSeq.incrementAndGet();
-        UnackedStanza stanza = new UnackedStanza(seq, xml);
-
+        UnackedStanza u = new UnackedStanza(seq, xml, System.currentTimeMillis(), dbSeq, groupId, gseq);
+        boolean ok = true;
         queueLock.writeLock().lock();
         try {
             if (unackedQueue.size() >= MAX_UNACKED_QUEUE_SIZE) {
-                // Drop oldest - client is too far behind, resumption won't work anyway
-                unackedQueue.poll();
-                logger.warning("SM unacked queue full (smId=" + smId + ") - dropping oldest stanza");
+                UnackedStanza dropped = unackedQueue.poll();
+                if (dropped != null && dropped.durable()) { durableCount.decrementAndGet(); tainted = true; ok = false; }
             }
-            unackedQueue.add(stanza);
-        } finally {
-            queueLock.writeLock().unlock();
-        }
+            unackedQueue.add(u);
+            if (u.durable()) durableCount.incrementAndGet();
+        } finally { queueLock.writeLock().unlock(); }
+        return ok;
     }
 
 
-    public void trackOutbound(String xml, long dbSeq) {
+
+    /*public void trackOutbound(String xml, long dbSeq) {
         long seq = outboundSeq.incrementAndGet();
         queueLock.writeLock().lock();
         try {
             if (unackedQueue.size() >= MAX_UNACKED_QUEUE_SIZE) unackedQueue.poll();
             unackedQueue.add(new UnackedStanza(seq, xml, System.currentTimeMillis(), dbSeq));
         } finally { queueLock.writeLock().unlock(); }
-    }
+    }*/
 
-    /** @return db seqs the client has now confirmed */
-    public List<Long> processClientAck(long h) {
-        if (h < 0 || h > outboundSeq.get()) { logger.warning("invalid ack h=" + h); return List.of(); }
-        clientAckedSeq.accumulateAndGet(h, Math::max);
-        List<Long> acked = new ArrayList<>();
-
-        queueLock.writeLock().lock();
-        try {
-            for (var it = unackedQueue.iterator(); it.hasNext(); ) {
-                UnackedStanza s = it.next();
-                if (s.seqNum() > h) break;
-                if (s.dbSeq() > 0) acked.add(s.dbSeq());
-                it.remove();
-            }
-        } finally { queueLock.writeLock().unlock(); }
-        logger.info("SM ack processed h=" + h
-                + " remainingUnacked=" + getUnackedCount()
-                + " smId=" + smId);
-        return acked;
-    }
-
-    public int getDurableUnackedCount() {
-        queueLock.readLock().lock();
-        try {
-            return (int) unackedQueue.stream().filter(s -> s.dbSeq() > 0).count();
-        } finally { queueLock.readLock().unlock(); }
-    }
 
     /**
      * Processes an acknowledgment from the client (<a h='N'/>).
@@ -149,29 +130,26 @@ public final class StreamManagementState {
      *
      * @param h The number of stanzas the client claims to have received
      */
-    public void processClientAckOld(long h) {
-        if (h < 0 || h > outboundSeq.get()) {
-            logger.warning("SM invalid ack h=" + h
-                    + " outboundSeq=" + outboundSeq.get()
-                    + " smId=" + smId);
-            return;
-        }
-
-        clientAckedSeq.set(h);
-
+    public AckResult processClientAck(long h) {
+        if (h < 0 || h > outboundSeq.get()) { logger.warning("invalid ack h=" + h); return AckResult.EMPTY; }
+        clientAckedSeq.accumulateAndGet(h, Math::max);
+        List<Long> db = new ArrayList<>();
+        Map<String, Long> groups = new HashMap<>();
         queueLock.writeLock().lock();
         try {
-            // Remove all stanzas that the client confirmed receiving
-            unackedQueue.removeIf(s -> s.seqNum() <= h);
-
-        } finally {
-            queueLock.writeLock().unlock();
-        }
-
-        logger.info("SM ack processed h=" + h
-                + " remainingUnacked=" + getUnackedCount()
-                + " smId=" + smId);
+            for (var it = unackedQueue.iterator(); it.hasNext(); ) {
+                UnackedStanza s = it.next();
+                if (s.seqNum() > h) break;
+                if (s.dbSeq() > 0) db.add(s.dbSeq());
+                if (s.groupId() != null) groups.merge(s.groupId(), s.gseq(), Math::max);
+                if (s.durable()) durableCount.decrementAndGet();
+                it.remove();
+            }
+        } finally { queueLock.writeLock().unlock(); }
+        return new AckResult(db, groups);
     }
+
+    public int getDurableUnackedCount() { return durableCount.get(); }
 
     /**
      * Returns all unacked stanzas with seqNum > h.

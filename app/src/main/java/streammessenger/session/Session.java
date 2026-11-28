@@ -6,11 +6,15 @@ import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -22,7 +26,9 @@ import java.util.function.Consumer;
 import java.util.logging.Logger;
 
 import streammessenger.exception.StreamException;
-import streammessenger.muc1.SessionGroupState;
+import streammessenger.muc.GroupState;
+import streammessenger.muc.SessionGroupState;
+import streammessenger.xep.sm.AckResult;
 import streammessenger.xep.sm.StreamManagementState;
 import streammessenger.xep.sm.UnackedStanza;
 
@@ -76,6 +82,17 @@ public class Session {
 
     private static final Logger logger = Logger.getLogger(Session.class.getName());
 
+    private volatile String userId, tokenHash;
+    private volatile boolean gracefulClose, asyncWriter;
+    private volatile long writeStartedAt;                       // 0 = idle
+    private volatile Map<String, Long> resumedGroupFloor = Map.of();
+    private volatile boolean clientActive = true;               // CHANGED: true until <inactive/>
+    private static final long WRITE_STALL_MS = 10_000;
+    private static final int  OUTBOX_CAP = 4000;
+    private record Outbound(String xml, boolean track, long dbSeq, String groupId, long gseq) {}
+    private static final Outbound CLOSE = new Outbound(null, false, 0, null, 0);
+    private final BlockingQueue<Outbound> outbox = new LinkedBlockingQueue<>(OUTBOX_CAP);
+
     private volatile boolean ready;                    // bound + SM enabled/resumed
     private volatile boolean everAuthenticated;
     private final AtomicBoolean activated = new AtomicBoolean();
@@ -84,6 +101,7 @@ public class Session {
     private volatile long awaitingAckSince = 0;        // 0 = not waiting
     private static final long ACK_TIMEOUT_MS = 20_000;
 
+    private volatile ConcurrentHashMap<String, SessionGroupState> groupStates = new ConcurrentHashMap<>();
     // -------------------------------------------------------------------------
     // Immutable identity - set at construction, never change
     // -------------------------------------------------------------------------
@@ -116,10 +134,7 @@ public class Session {
     private ScheduledFuture<?> ackTaskHandle;
 
     private volatile boolean indexed = true;
-    private final Map<String, SessionGroupState> groupStates = new ConcurrentHashMap<>();
     private volatile Set<String> indexedContacts = Set.of();
-    private volatile boolean clientActive = false;          // false until the client explicitly sends <active/>
-
 
     // -------------------------------------------------------------------------
     // Stream Management (XEP-0198) state - null if SM not enabled
@@ -160,7 +175,6 @@ public class Session {
     }
 
     public boolean isReady() { return ready && state.get() == SessionState.AUTHENTICATED; }
-    public void setReady(boolean r) { this.ready = r; }
 
     public void setSessionState(SessionState ns) {
         SessionState old = state.getAndSet(ns);
@@ -183,8 +197,20 @@ public class Session {
     }
 
 
+    public void setReady(boolean r) {
+        this.ready = r;
+        if (r) startWriter();
+    }
+    private synchronized void startWriter() {
+        if (asyncWriter) return;
+        asyncWriter = true;                       // all writes after this point are queued
+        Thread.ofVirtual().name("writer-" + sessionId).start(this::writerLoop);
+    }
+
+
     /** durable stanza: tracked in SM with its DB seq. */
-    public boolean writeDurable(String xml, long dbSeq) { return write(xml, true, dbSeq); }
+
+    public boolean writeDurable(String xml, long dbSeq)        { return enqueue(xml, true, dbSeq, null, 0); }
     /**
      * Writes raw XML to the client.
      * <p>
@@ -197,41 +223,53 @@ public class Session {
      * @param xml The complete XML string to send
      * @return true if written successfully, false if the socket is broken
      */
-
-    public boolean writeXML(String xml)                 { return write(xml, true, 0); }
-    /** SM retransmit / control: never re-numbered, never re-tracked. */
-    public boolean writeRaw(String xml)                 { return write(xml, false, 0); }
+    public boolean writeXML(String xml)                        { return enqueue(xml, true, 0, null, 0); }
+    public boolean writeRaw(String xml)                        { return enqueue(xml, false, 0, null, 0); }
+    public boolean writeGroup(String xml, String groupId, long gseq) { return enqueue(xml, true, 0, groupId, gseq); }
 
 
     public void setUid(String uid) {
         jid = uid;
     }
 
-    private boolean write(String xml, boolean track, long dbSeq) {
-        //TODO: Prevents if (!clientActive && deferrable(xml)) return true;
+    /** Tracking happens here, under the lock, at dequeue time: wire order == SM seq order. */
+    private boolean writeNow(Outbound o, boolean flush) {
         writeLock.lock();
         try {
             OutputStream os = resolveOutputStream();
-            if (os == null) {
-                closeQuietly();
-                return false;
+            if (os == null) return false;
+            if (o.track() && smState != null && smState.isEnabled() && isStanza(o.xml())
+                    && !smState.trackOutbound(o.xml(), o.dbSeq(), o.groupId(), o.gseq())) {
+                return false;                                  // durable overflow: SM state tainted, drop the session
             }
-
-            // If SM is active and this looks like a stanza (not a SM control frame),
-            // add to unacked queue before sending
-            if (track && smState != null && smState.isEnabled() && isStanza(xml)) {
-                smState.trackOutbound(xml, dbSeq);
-            }
-
-            OutputStreamWriter writer = new OutputStreamWriter(os, StandardCharsets.UTF_8);
-            writer.write(xml);
-            writer.flush();
+            os.write(o.xml().getBytes(StandardCharsets.UTF_8));
+            if (flush) os.flush();
             return true;
-        } catch (IOException e) { return false; }
-        finally { writeLock.unlock(); }
+        } catch (IOException e) {
+            return false;
+        } finally { writeLock.unlock(); }
     }
 
-    public int inFlightDurable() { return smState == null ? 0 : smState.getDurableUnackedCount(); }
+    private void writerLoop() {
+        try {
+            while (!isClosed()) {
+                Outbound o = outbox.poll(1, TimeUnit.SECONDS);
+                if (o == null) continue;
+                if (o == CLOSE) { closeQuietly(); return; }
+                writeStartedAt = System.nanoTime();
+                boolean ok = writeNow(o, outbox.isEmpty());    // flush only when the burst ends
+                writeStartedAt = 0;
+                if (!ok) { closeQuietly(); return; }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            closeQuietly();
+        }
+    }
+
+    public int  outboxDepth()   { return outbox.size(); }
+    public int  unackedCount()  { return smState == null ? 0 : smState.getUnackedCount(); }
+    public int  inFlightDurable() { return smState == null ? 0 : smState.getDurableUnackedCount(); }
 
     /**
      * Processes a client acknowledgment (<a h='N'/>).
@@ -239,8 +277,21 @@ public class Session {
      *
      * @param h The number of stanzas the client has processed
      */
-    public List<Long> processAck(long h) {
-        return smState == null ? List.of() : smState.processClientAck(h);
+    public AckResult processAck(long h) { return smState == null ? AckResult.EMPTY : smState.processClientAck(h); }
+
+    private boolean enqueue(String xml, boolean track, long dbSeq, String groupId, long gseq) {
+        if (isClosed()) return false;
+        if (track && dbSeq == 0 && groupId == null && !clientActive && deferrable(xml)) return true;
+        Outbound o = new Outbound(xml, track, dbSeq, groupId, gseq);
+        if (!asyncWriter) {                                    // pre-READY (STARTTLS, SASL, <enabled/>): must be synchronous
+            boolean ok = writeNow(o, true);
+            if (!ok) closeQuietly();
+            return ok;
+        }
+        if (outbox.offer(o)) return true;
+        logger.warning("outbox full, dropping session " + sessionId);
+        closeQuietly();                                        // durable state is in the DB; reconnect re-syncs
+        return false;
     }
 
     /** Any inbound element proves the peer is alive. */
@@ -259,9 +310,14 @@ public class Session {
         this.activationHook = activationHook;
     }
 
-    public void setPendingRetransmit(List<UnackedStanza> pendingRetransmit) {
-        this.pendingRetransmit = pendingRetransmit;
+
+    public void setPendingRetransmit(List<UnackedStanza> list) {
+        this.pendingRetransmit = list;
+        Map<String, Long> floor = new HashMap<>();
+        for (UnackedStanza u : list) if (u.groupId() != null) floor.merge(u.groupId(), u.gseq(), Math::max);
+        this.resumedGroupFloor = floor;                        // group pump must not resend what retransmit already covers
     }
+    public Map<String, Long> resumedGroupFloor() { return resumedGroupFloor; }
 
     /**
      * Writes a well-formed XMPP stream error element.
@@ -313,6 +369,12 @@ public class Session {
         closeSilently(sslSocket);
         closeSilently(socket);
     }
+
+    // ---------- group state ----------
+    public SessionGroupState groupState(String g)                        { return groupStates.get(g); }
+    public SessionGroupState putGroupStateIfAbsent(String g, SessionGroupState s) { return groupStates.putIfAbsent(g, s); }
+    public void dropGroupState(String g)                                 { groupStates.remove(g); }
+    public Collection<String> groupIds() { return groupStates.keySet(); }
 
     // =========================================================================
     // Stream Management (XEP-0198)
@@ -384,22 +446,37 @@ public class Session {
     }*/
 
     /** Replaces old checkAckRequirement – this is the half-open-socket detector. */
+//    private void checkAckRequirement() {
+//        if (isClosed()) return;
+//        long now = System.currentTimeMillis();
+//        if (awaitingAckSince != 0) {
+//            if (now - awaitingAckSince > ACK_TIMEOUT_MS) {
+//                logger.warning("No reply to <r/> for " + (now - awaitingAckSince) + "ms, dropping " + sessionId);
+//                closeQuietly();                       // -> cleanup -> SM limbo / requeue
+//            }
+//            return;
+//        }
+//        if (write("<r xmlns='urn:xmpp:sm:3'/>", false, 0)) {
+//            logger.info("<r> sent ....");
+//            awaitingAckSince = now;
+//        } else {
+//            closeQuietly();
+//        }
+//    }
+
+
     private void checkAckRequirement() {
         if (isClosed()) return;
         long now = System.currentTimeMillis();
+        long ws = writeStartedAt;
+        if (ws != 0 && System.nanoTime() - ws > WRITE_STALL_MS * 1_000_000L) {
+            logger.warning("write stalled, dropping " + sessionId); closeQuietly(); return;
+        }
         if (awaitingAckSince != 0) {
-            if (now - awaitingAckSince > ACK_TIMEOUT_MS) {
-                logger.warning("No reply to <r/> for " + (now - awaitingAckSince) + "ms, dropping " + sessionId);
-                closeQuietly();                       // -> cleanup -> SM limbo / requeue
-            }
+            if (now - awaitingAckSince > ACK_TIMEOUT_MS) { logger.warning("no reply to <r/>, dropping " + sessionId); closeQuietly(); }
             return;
         }
-        if (write("<r xmlns='urn:xmpp:sm:3'/>", false, 0)) {
-            logger.info("<r> sent ....");
-            awaitingAckSince = now;
-        } else {
-            closeQuietly();
-        }
+        if (enqueue("<r xmlns='urn:xmpp:sm:3'/>", false, 0, null, 0)) awaitingAckSince = now;
     }
     /**
      * Returns the number of stanzas received from the client since SM was enabled.
@@ -456,18 +533,6 @@ public class Session {
     // =========================================================================
     // Getters and setters
     // =========================================================================
-
-    public SessionGroupState getGroupState(String groupId) {
-        return groupStates.get(groupId);
-    }
-
-    public void setGroupState(String groupId, SessionGroupState state) {
-        groupStates.put(groupId, state);
-    }
-
-    public Iterable<String> getActiveGroups() {
-        return groupStates.keySet();
-    }
 
     public String getSessionId() { return sessionId; }
 

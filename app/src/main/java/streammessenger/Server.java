@@ -36,13 +36,14 @@ import streammessenger.group.service.GroupMessageRouter;
 import streammessenger.group.service.GroupService;
 import streammessenger.group.service.GroupSyncService;
 import streammessenger.metrics.ServerMetrics;
+import streammessenger.muc.GroupHandler;
+import streammessenger.muc.GroupReceipts;
 import streammessenger.mutlidevice.CarbonManager;
 import streammessenger.mutlidevice.DeviceManager;
 import streammessenger.mutlidevice.MultiDeviceMessageHandler;
 import streammessenger.profile.ProfileStore;
 import streammessenger.push.PushNotificationService;
 import streammessenger.repository.MessageQueueRepository;
-import streammessenger.roster.ChangeSequencer;
 import streammessenger.roster.PrivacyEngine;
 import streammessenger.roster.RosterManager;
 import streammessenger.security.DeliveryService;
@@ -58,7 +59,6 @@ import streammessenger.stream.XMPPStreamProcessor;
 import streammessenger.sync.CounterRowSequencer;
 import streammessenger.sync.SyncChangeLog;
 import streammessenger.sync.SyncNode;
-import streammessenger.sync.SyncWorker;
 import streammessenger.vhost.DomainConfig;
 import streammessenger.vhost.VirtualHostManager;
 
@@ -271,10 +271,27 @@ public class Server {
 
         this.syncNode = new SyncNode(connectionPool,  config, metrics, registry, new SyncChangeLog(connectionPool,  new CounterRowSequencer()), new ProfileStore());
 
+        streammessenger.muc.GroupRepository groupRepo = new streammessenger.muc.GroupRepository(connectionPool);
+        streammessenger.muc.GroupService groups = new streammessenger.muc.GroupService(groupRepo, deliveryService, registry, (a,b) -> {
+            logger.info("GROUP OFFLINE NOTIFIER CALLED");
+            logger.info("USER ID IS: "+a);
+            logger.info("KIND IS: "+b);
+        }, (userId) -> {
+            //logger.info("PROFILE VERSION FETCHED CALLED FOR USER: "+userId);
+            return 1;
+        },
+                key -> {
+                    //limiter.allow(key, 20, 10_000);
+                    // Dont rate limit the user
+                    return true;
+                }, config.getDomainName());
+        groups.setReceipts(new GroupReceipts(groups, groupRepo, maintenanceExecutor));
+        GroupHandler groupHandler = new GroupHandler(groups, groupRepo, groups.getReceipts(), db, deliveryService, "groups." + config.getDomainName());
+
         this.streamProcessor = new XMPPStreamProcessor(
                 db, registry, authManager, rosterManager, metrics, connectionPool,
                 new CarbonHandler(carbonManager, deviceManager),
-                multiDeviceHandler, callHandler, config, this.syncNode, deliveryService, presenceService);
+                multiDeviceHandler, callHandler, config, this.syncNode, deliveryService, presenceService,groups);
 
         this.sessionReaper = new SessionReaper(
                 registry, metrics,
@@ -283,6 +300,7 @@ public class Server {
         );
 
         this.streamProcessor.registerGroupHandler(groupStanzaHandler);
+        this.streamProcessor.registerNewGroupHandler(groupHandler);
 
         // Register primary domain from config
         vhostManager.registerDomain(extractPrimaryDomain(),
@@ -326,6 +344,7 @@ public class Server {
 
         // Reactions
         this.reactionHandler = new ReactionHandler(connectionPool, registry);
+        //StreamManagementHandler sm = new StreamManagementHandler(registry, delivery, presence, groups, tokenService);
     }
 
     // =========================================================================
@@ -362,7 +381,6 @@ public class Server {
         ThreadPoolExecutor jobPool = buildJobPool();
         jobPool.prestartCoreThread();
         try {
-            //syncWorker.start();
             syncNode.start();
             messageQueueRepository.requeueAllSentOnBoot();
         } catch (SQLException e) {
@@ -463,8 +481,6 @@ public class Server {
 
     private void configureSocket(Socket socket) throws IOException {
         socket.setKeepAlive(true);
-        //socket.setSoTimeout(90_000);   // 90s read timeout
-        //socket.setSoTimeout(35_000);
         socket.setSoTimeout(360_000);
         socket.setTcpNoDelay(true);    // No Nagle - XMPP is latency sensitive
         socket.setReceiveBufferSize(8192);

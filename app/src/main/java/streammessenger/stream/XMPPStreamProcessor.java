@@ -33,6 +33,8 @@ import streammessenger.exception.StreamException;
 import streammessenger.features.CollaborativeNoteHandler;
 import streammessenger.group.handler.GroupStanzaHandler;
 import streammessenger.metrics.ServerMetrics;
+import streammessenger.muc.GroupHandler;
+import streammessenger.muc.GroupService;
 import streammessenger.mutlidevice.MultiDeviceMessageHandler;
 import streammessenger.roster.RosterManager;
 import streammessenger.security.DeliveryService;
@@ -83,6 +85,7 @@ public final class XMPPStreamProcessor {
     private final String mucDomain;          // "conference.omnyrex.com"
 
     private volatile GroupStanzaHandler groupHandler;
+    private volatile GroupHandler gh;
     // Stanza handlers - stateless singletons, keyed by element local name
     private final Map<String, StanzaHandler> handlers;
 
@@ -104,13 +107,14 @@ public final class XMPPStreamProcessor {
                                ServerMetrics metrics, ConnectionPool pool,
                                CarbonHandler carbonHandler,
                                MultiDeviceMessageHandler multiDeviceMessageHandler,
-                               CallSignalingHandler callHandler, ServerConfig config, SyncNode syncNode, DeliveryService delivery, PresenceService presence) {
+                               CallSignalingHandler callHandler, ServerConfig config, SyncNode syncNode, DeliveryService delivery, PresenceService presence,
+                               GroupService groupService) {
         CollaborativeNoteHandler collaborativeNoteHandler = new CollaborativeNoteHandler(pool, registry);
         ReactionHandler reactionHandler = new ReactionHandler(pool, registry);
         CRDTNoteHandler crdtNoteHandler =  new CRDTNoteHandler(pool, registry);
         this.db     = db;
         this.metrics = metrics;
-        this.smHandler = new StreamManagementHandler(registry, delivery, presence);
+        this.smHandler = new StreamManagementHandler(registry, delivery, presence, groupService);
 
         this.presence = presence; this.delivery = delivery;
         this.carbonHandler = carbonHandler;
@@ -181,6 +185,8 @@ public final class XMPPStreamProcessor {
         this.groupHandler = handler;
         logger.info("Group stanza handler registered for domain: " + mucDomain);
     }
+
+    public void registerNewGroupHandler(GroupHandler gh) { this.gh = gh; }
 
     public void shutdown() {
         smHandler.shutdown();
@@ -310,9 +316,6 @@ public final class XMPPStreamProcessor {
             // Stanzas - require authentication
             // ─────────────────────────────────────────────────────────────
             case "presence"-> {
-
-                logger.info("Handling a presence request from the client");
-
                 if (!session.isAuthenticated()) {
                     logger.warning("Unauthenticated stanza <"
                             + localName + "> uid=" + session.getSessionId());
@@ -336,7 +339,8 @@ public final class XMPPStreamProcessor {
                 String iqNs = peekChildNamespace(reader, element);
                 if (iqNs != null && iqNs.equals("http://jabber.org/protocol/muc")) {
                     if (groupHandler != null) {
-                        groupHandler.handle(element, reader, session);
+                        //TODO: groupHandler.handle(element, reader, session);
+                        gh.handle(element, reader, session);
                         metrics.stanzaProcessed();
                     } else {
                         consumeElement(reader);
@@ -365,7 +369,8 @@ public final class XMPPStreamProcessor {
                 String iqNs = peekChildNamespace(reader, element);
                 if (iqNs != null && iqNs.equals(GROUP_NS)) {
                     if (groupHandler != null) {
-                        groupHandler.handle(element, reader, session);
+                        //groupHandler.handle(element, reader, session);
+                        gh.handle(element, reader, session);
                         metrics.stanzaProcessed();
                     } else {
                         consumeElement(reader);
@@ -394,7 +399,8 @@ public final class XMPPStreamProcessor {
 
                 if (isGroupStanza(element, localName)) {
                     if (groupHandler != null) {
-                        groupHandler.handle(element, reader, session);
+                        //groupHandler.handle(element, reader, session);
+                        gh.handle(element, reader, session);
                         metrics.stanzaProcessed();
                     } else {
                         consumeElement(reader);

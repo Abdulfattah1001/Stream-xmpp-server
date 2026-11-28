@@ -36,6 +36,22 @@ public final class MessageQueueRepository {
         }
     }
 
+    public record Row(String to, String from, String messageId, String kind, String payload) {}
+    public void enqueueBatch(List<Row> rows, long ttlSeconds) throws SQLException {
+        String sql = "INSERT INTO message_queue (message_id,to_user_id,from_user_id,kind,payload,expires_at) "
+                + "VALUES (?,?,?,?,?,DATE_ADD(NOW(), INTERVAL ? SECOND)) ON DUPLICATE KEY UPDATE seq = LAST_INSERT_ID(seq)";
+        try (Connection c = pool.getConnection()) {
+            try (PreparedStatement ps = c.prepareStatement(sql)) {
+                for (Row r : rows) {
+                    ps.setString(1, r.messageId()); ps.setString(2, r.to()); ps.setString(3, r.from());
+                    ps.setString(4, r.kind()); ps.setString(5, r.payload()); ps.setLong(6, ttlSeconds);
+                    ps.addBatch();
+                }
+                ps.executeBatch(); c.commit();
+            } catch (SQLException e) { c.rollback(); throw e; }
+        }
+    }
+
     /** Atomically claims up to `limit` pending rows for this session (safe with multi-session / multi-node). */
     public List<QueuedItem> claimBatch(String userId, String sessionId, int limit) throws SQLException {
         try (Connection c = pool.getConnection()) {

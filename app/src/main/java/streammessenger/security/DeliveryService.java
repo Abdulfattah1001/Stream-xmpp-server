@@ -1,5 +1,7 @@
 package streammessenger.security;
 
+import static java.lang.Thread.sleep;
+
 import java.sql.SQLException;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
@@ -53,8 +55,13 @@ public final class DeliveryService {
         return true;
     }
 
+    public void enqueueBatch(List<MessageQueueRepository.Row> rows) throws SQLException {
+        repo.enqueueBatch(rows, TTL_SECONDS);
+    }
+
     /** Called once per session on first client activity after READY. */
     public void arm(Session s) {
+        log.info("ARMED CALLED");
         pump(s).armed = true; 
         request(s); 
     }
@@ -67,7 +74,42 @@ public final class DeliveryService {
         if (p.running.compareAndSet(false, true)) pumps.execute(() -> run(s, p));
     }
 
+    public interface ExtraPump { boolean pump(Session s) throws Exception; }   // true = every group caught up (live)
+    private volatile ExtraPump extra = s -> true;
+    public void setExtraPump(ExtraPump e) { this.extra = e; }
+
     private void run(Session s, Pump p) {
+        try {
+            while (p.dirty.getAndSet(false)) {
+                boolean worked = false, queueEmpty = false;
+                while (s.isReady() && s.inFlightDurable() < MAX_IN_FLIGHT) {   // 1:1 queue FIRST (SKDMs must precede group msgs)
+                    var batch = repo.claimBatch(s.getUid(), s.getSessionId(), BATCH);
+                    log.info("FETCH BATCH "+batch.size() +" FOR USER "+s.getUid());
+                    if (batch.isEmpty()) { queueEmpty = true; break; }
+                    worked = true;
+                    for (int i = 0; i < batch.size(); i++) {
+                        var it = batch.get(i);
+                        if (!s.writeDurable(it.payload(), it.seq())) {
+                            repo.requeueSeqs(batch.subList(i + 1, batch.size()).stream().map(MessageQueueRepository.QueuedItem::seq).toList());
+                            s.closeQuietly(); return;
+                        }
+                    }
+                }
+                boolean groupsLive = extra.pump(s);
+                if (queueEmpty && groupsLive && !p.dirty.get() && worked) s.writeRaw("<synced xmlns='urn:xmpp:custom:sync:0'/>");
+            }
+        } catch (Exception e) {
+            log.warning("pump error: " + e);               // DB hiccup: retry shortly
+            pumps.execute(() -> {
+                try { sleep(1000); } catch (InterruptedException ignored) {}
+                request(s);
+            });
+        }finally {
+            p.running.set(false);
+            if (p.dirty.get()) request(s);
+        }
+    }
+    private void runOld(Session s, Pump p) {
         try {
             while (p.dirty.getAndSet(false)) {
                 while (s.isReady() && s.inFlightDurable() < MAX_IN_FLIGHT) {
@@ -91,7 +133,7 @@ public final class DeliveryService {
         } catch (Exception e) {
             log.warning("pump error: " + e);               // DB hiccup: retry shortly
             pumps.execute(() -> { 
-                try { Thread.sleep(1000); } catch (InterruptedException ignored) {} 
+                try { sleep(1000); } catch (InterruptedException ignored) {}
                 request(s); 
             });
         } finally {

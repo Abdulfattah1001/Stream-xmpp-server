@@ -11,8 +11,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.*;
+import java.util.function.Consumer;
 import java.util.logging.Logger;
 
+import streammessenger.muc.GroupService;
 import streammessenger.security.DeliveryService;
 import streammessenger.service.PresenceService;
 import streammessenger.session.Session;
@@ -91,6 +93,7 @@ public final class StreamManagementHandler {
     private final SessionRegistry registry;
     private final DeliveryService delivery;
     private final PresenceService presence;
+    private final GroupService groups;
 
     private final ScheduledExecutorService cleaner =
             Executors.newSingleThreadScheduledExecutor(r -> {
@@ -99,11 +102,17 @@ public final class StreamManagementHandler {
                 return t;
             });
 
-    public StreamManagementHandler(SessionRegistry registry, DeliveryService delivery, PresenceService presence) {
+    public StreamManagementHandler(SessionRegistry registry, DeliveryService delivery, PresenceService presence,
+                                   GroupService groups) {
         this.registry = registry; this.delivery = delivery; this.presence = presence;
+        this.groups = groups;
         // Clean expired SM states every 2 minutes
         cleaner.scheduleAtFixedRate(
                 this::cleanExpiredStates, 2, 2, TimeUnit.MINUTES);
+    }
+
+    private Consumer<Session> activationHook() {
+        return s -> { delivery.arm(s); groups.onSessionActive(s); presence.onUserOnline(s); };
     }
 
     // =========================================================================
@@ -140,11 +149,9 @@ public final class StreamManagementHandler {
         String smId = generateSmId();
         session.enableStreamManagement(smId, resumable);
         discardLimboFor(session.getUid(), session.getResource());   // full auth supersedes old SM state
-        session.setActivationHook((s) -> {
-            delivery.arm(s);
-            presence.onUserOnline(s);
-        });
+        session.setActivationHook(activationHook());
         session.setReady(true);
+        session.onClientActive();
 
         session.writeXML(String.format(
             "<enabled xmlns='%s' id='%s' resume='%s'/>",
@@ -185,11 +192,7 @@ public final class StreamManagementHandler {
         discardLimboFor(session.getUid(), session.getResource());
 
         // 1. Attach the activation hook FIRST so it exists when setReady is called
-        session.setActivationHook((s) -> {
-            delivery.arm(s);
-            presence.onUserOnline(s);
-            //offlineNotifier.onUserConnected(s.getUserId())
-        });
+        session.setActivationHook(activationHook());
 
 
         // 2. Write the <enabled/> response to the client BEFORE sending stanzas
@@ -245,7 +248,7 @@ public final class StreamManagementHandler {
      * We remove everything ≤ N from our unacked queue.
      * Those stanzas will NOT be retransmitted on reconnect.
      */
-    public void handleAck(StartElement element, Session session) {
+    /*public void handleAck(StartElement element, Session session) {
         logger.info("Handling ack from the client... ");
         if (!session.hasStreamManagement()) return;
 
@@ -268,8 +271,19 @@ public final class StreamManagementHandler {
         } catch (NumberFormatException e) {
             logger.warning("SM <a> invalid h: " + hAttr.getValue());
         }
-    }
+    }*/
 
+
+    public void handleAck(StartElement element, Session session) {
+        if (!session.hasStreamManagement()) return;
+        Attribute hAttr = element.getAttributeByName(new QName("h"));
+        if (hAttr == null) return;
+        try {
+            AckResult r = session.processAck(Long.parseLong(hAttr.getValue().trim()));
+            delivery.onAcked(session, r.dbSeqs());
+            groups.onAcked(session.getUid(), r.groupMax());
+        } catch (NumberFormatException e) { logger.warning("SM <a> invalid h"); }
+    }
     /**
      * Client sends <resume xmlns='urn:xmpp:sm:3' previd='smId' h='N'/>
      * <p>
@@ -285,7 +299,7 @@ public final class StreamManagementHandler {
      *
      * @return true if resumption succeeded, false if client must re-auth
      */
-    public boolean handleResume(StartElement element,
+    /*public boolean handleResume(StartElement element,
                                  XMLEventReader reader,
                                  Session newSession) {
         Attribute prevIdAttr = element.getAttributeByName(
@@ -411,7 +425,51 @@ public final class StreamManagementHandler {
         ));
 
         return true;
+    }*/
+
+    public boolean handleResume(StartElement element, XMLEventReader reader, Session ns) {
+        Attribute prev = element.getAttributeByName(new QName("previd")), hA = element.getAttributeByName(new QName("h"));
+        if (prev == null || hA == null) { ns.writeRaw(buildFailed("bad-request")); return false; }
+        String prevSmId = prev.getValue().trim();
+        long h;
+        try { h = Long.parseLong(hA.getValue().trim()); }
+        catch (NumberFormatException e) { ns.writeRaw(buildFailed("bad-request")); return false; }
+
+        PersistedSmState p = smStateStore.get(prevSmId);                       // do NOT remove yet
+        if (p == null) { ns.writeRaw(buildFailed("item-not-found")); return false; }
+
+        if (System.currentTimeMillis() - p.savedAt() > SM_STATE_TTL_MS) {
+            if (smStateStore.remove(prevSmId, p)) delivery.requeueSession(p.sessionId());
+            ns.writeRaw(buildFailed("item-not-found")); return false;
+        }
+        StreamManagementState sm = p.state();
+        if (h < 0 || h > sm.getOutboundSeq()) { ns.writeRaw(buildFailed("bad-request")); return false; }  // keep state
+        if (!smStateStore.remove(prevSmId, p)) { ns.writeRaw(buildFailed("item-not-found")); return false; } // one resume wins
+
+        AckResult acked = sm.processClientAck(h);
+        try {
+            delivery.ackNow(p.userId(), acked.dbSeqs());
+            delivery.reassign(p.sessionId(), ns.getSessionId());
+        } catch (SQLException e) {
+            smStateStore.put(prevSmId, p);
+            ns.writeRaw(buildFailed("internal-server-error")); return false;
+        }
+        groups.onAcked(p.userId(), acked.groupMax());
+
+        ns.setUid(p.userId());                                                 // no more jid clobbering
+        ns.setContactId(p.contactId());
+        ns.setResource(p.resource());
+        ns.setSessionState(SessionState.AUTHENTICATED);
+        ns.enableStreamManagementWithState(sm);
+        ns.setPendingRetransmit(sm.getAllUnacked());                           // sent ONCE, uncounted, same numbering
+        ns.setActivationHook(activationHook());
+        registry.bindAuthenticatedSession(p.contactId(), ns, null);
+        ns.writeRaw(String.format("<resumed xmlns='%s' h='%d' previd='%s'/>", SM_NS, sm.getInboundCount(), prevSmId));
+        ns.setReady(true);                                                     // starts the async writer
+        ns.onClientActive();                                                   // retransmit, then hook (pumps start AFTER)
+        return true;
     }
+
 
     /**
      * Called when a session with active SM disconnects.

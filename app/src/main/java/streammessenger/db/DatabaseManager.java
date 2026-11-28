@@ -89,6 +89,58 @@ public final class DatabaseManager {
     }
 
     /**
+     * Checks if a single user exists in the database.
+     * Used when adding a new member to a group via system commands.
+     */
+    public boolean userExists(String userId) throws SQLException {
+        if (userId == null || userId.isBlank()) return false;
+
+        String sql = "SELECT 1 FROM users WHERE user_id = ? LIMIT 1";
+        try (Connection c = pool.getConnection();
+             PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, userId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    /**
+     * Verifies that every user ID in the provided collection exists in the database.
+     * Used during group creation to ensure no phantom users are added to the initial roster.
+     */
+    public boolean allUsersExist(Collection<String> userIds) throws SQLException {
+        if (userIds == null || userIds.isEmpty()) return true;
+
+        // XMPP groups can have up to 1024 members.
+        // Parameterized IN clauses are generally safe up to 65,535 parameters in MySQL,
+        // but we build the string dynamically based on the collection size.
+        StringBuilder sql = new StringBuilder("SELECT COUNT(*) FROM users WHERE user_id IN (");
+        for (int i = 0; i < userIds.size(); i++) {
+            sql.append("?");
+            if (i < userIds.size() - 1) sql.append(",");
+        }
+        sql.append(")");
+
+        try (Connection c = pool.getConnection();
+             PreparedStatement ps = c.prepareStatement(sql.toString())) {
+
+            int index = 1;
+            for (String uid : userIds) {
+                ps.setString(index++, uid);
+            }
+
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    int foundCount = rs.getInt(1);
+                    return foundCount == userIds.size();
+                }
+                return false;
+            }
+        }
+    }
+
+    /**
      * Checks if a user_id already exists in the database.
      */
     private boolean userIdExists(String userId) throws SQLException {

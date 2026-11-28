@@ -239,7 +239,8 @@ public final class ConnectionHandler implements Runnable {
             // 1. In-band STARTTLS mode: read from the upgraded SSLSocket if present
             SSLSocket ssl = session.getSSLSocket();
             if (ssl != null && !ssl.isClosed()) {
-                return ssl.getInputStream();
+                //return ssl.getInputStream();
+
             }
 
             // 2. Proxy TLS mode (Nginx) OR initial plain TCP stream: read from underlying socket

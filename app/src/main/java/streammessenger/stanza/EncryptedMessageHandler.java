@@ -309,7 +309,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         if (isInActiveCall(calleeId)) {
             activeCalls.put(sid, state);
             signal(callerId, calleeId, "reject", sid, "busy");
-            finish(sid, "MISSED");
+            finish(sid, "MISSED", "busy");
             return;
         }
         activeCalls.put(sid, state);
@@ -334,7 +334,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                 logger.info("Call missed (no answer): " + sid);
                 signal(cs.callerId(), cs.calleeId(), "reject", sid, "no-answer"); // caller stops dialing
                 cancelRinging(cs, "timeout");                                     // callee stops ringing
-                finish(sid, "MISSED");
+                finish(sid, "MISSED", "no-answer");
             }
         }, RING_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         ringTimeout.put(sid, timeout);
@@ -376,7 +376,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         CallState cs = activeCalls.get(parsed.callId());
         if (cs == null || !cs.calleeId().equals(calleeSession.getUid())) return;
         signal(cs.callerId(), cs.calleeId(), "reject", cs.callId(), "declined");
-        finish(cs.callId(), "REJECTED");
+        finish(cs.callId(), "REJECTED", "declined");
     }
 
     /** Hang-up by either side. Before an answer: the caller cancelled, or the callee declined. */
@@ -388,20 +388,20 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         if (!isCaller && !cs.calleeId().equals(uid)) return; // not a participant
 
         if ("ringing".equals(cs.state())) {
-            if (isCaller) { cancelRinging(cs, "cancelled"); finish(cs.callId(), "MISSED"); }
-            else { signal(cs.callerId(), cs.calleeId(), "reject", cs.callId(), "declined"); finish(cs.callId(), "REJECTED"); }
+            if (isCaller) { cancelRinging(cs, "cancelled"); finish(cs.callId(), "MISSED", "cancelled"); }
+            else { signal(cs.callerId(), cs.calleeId(), "reject", cs.callId(), "declined"); finish(cs.callId(), "REJECTED", "declined"); }
             return;
         }
         String other = isCaller ? cs.calleeId() : cs.callerId();
         signal(other, uid, "ended", cs.callId(), null);
-        finish(cs.callId(), "COMPLETED");
+        finish(cs.callId(), "COMPLETED", null);
     }
 
     /**
      * Ends a call once: forgets it and queues the call-log summary for both people.
      * duration is in SECONDS from the answer; started-at is the answer time (ring start if unanswered).
      */
-    private void finish(String sid, String status) {
+    private void finish(String sid, String status, String reason) {
         CallState cs = activeCalls.remove(sid);
         if (cs == null) return;
         ScheduledFuture<?> t = ringTimeout.remove(sid);
@@ -413,12 +413,13 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         String summaryId = "call-" + sid; // same id for both people: one call-log row each, retries are idempotent
         String stanza = String.format("""
                 <message type='chat' from='%s' to='%s' id='%s'>
-                    <call xmlns='urn:xmpp:call:1' calleeId='%s' callerId='%s' sid='%s' action='ended' media='%s' duration='%d' started-at='%d' status='%s'/>
+                    <call xmlns='urn:xmpp:call:1' calleeId='%s' callerId='%s' sid='%s' action='ended' media='%s' duration='%d' started-at='%d' status='%s'%s/>
                 </message>
                 """,
                 escapeXml(cs.callerId()), escapeXml(cs.calleeId()), escapeXml(summaryId),
                 escapeXml(cs.calleeId()), escapeXml(cs.callerId()), escapeXml(sid),
-                escapeXml(cs.callType()), durationSec, started, status);
+                escapeXml(cs.callType()), durationSec, started, status,
+                reason == null ? "" : " reason='" + escapeXml(reason) + "'");
         if (!delivery.enqueue(cs.callerId(), cs.calleeId(), summaryId, "chat", stanza))
             logger.warning("Couldn't queue call summary for " + cs.callerId());
         if (!delivery.enqueue(cs.calleeId(), cs.callerId(), summaryId, "chat", stanza))
@@ -439,7 +440,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
             boolean bothGone = registry.getByUserId(cs.callerId()).filter(Session::isAuthenticated).isEmpty()
                     && registry.getByUserId(cs.calleeId()).filter(Session::isAuthenticated).isEmpty();
             // Gone on two sweeps in a row (a quick reconnect doesn't end the call)
-            if (tooLong || (bothGone && !goneOnce.add(cs.callId()))) { goneOnce.remove(cs.callId()); finish(cs.callId(), "COMPLETED"); }
+            if (tooLong || (bothGone && !goneOnce.add(cs.callId()))) { goneOnce.remove(cs.callId()); finish(cs.callId(), "COMPLETED", null); }
             else if (!bothGone) goneOnce.remove(cs.callId());
         }
     }

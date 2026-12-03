@@ -29,6 +29,9 @@ No push was being delivered at all. Causes and fixes:
 - Receipts forwarded to the other person keep a fixed id, `rcpt-<type>-<messageId>`.
 - **Stream Management counted `<iq>` and `<presence>` twice**, so `h` ran ahead of what the client sent and the client dropped unsent stanzas as "acked". Each stanza is now counted once.
 
+### Follow-up: call result reason
+- Call summaries carry `reason` when a call wasn't completed: `busy`, `no-answer`, `cancelled` or `declined`.
+
 ## [Unreleased] - 2026-12-03
 
 ### Status: end-to-end encrypted (Sender Keys)

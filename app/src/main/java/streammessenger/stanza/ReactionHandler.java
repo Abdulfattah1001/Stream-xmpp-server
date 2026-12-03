@@ -66,7 +66,7 @@ public final class ReactionHandler implements StanzaHandler {
     private static final int MAX_REACTION_TYPES = 20;
 
     // Max emoji codepoints (prevents extremely long reaction strings)
-    private static final int MAX_REACTION_LENGTH = 8;
+    private static final int MAX_REACTION_LENGTH = 32; // UTF-16 units: ZWJ emojis (👨‍👩‍👧) are 8+
 
     private final ConnectionPool pool;
     private final SessionRegistry registry;
@@ -99,6 +99,33 @@ public final class ReactionHandler implements StanzaHandler {
             case "fetch"  -> handleFetchReactions(req, session);
             default -> consumeElement(reader);
         }
+    }
+
+    /**
+     * Add/remove, delivered through the durable queue (an offline recipient gets it on connect).
+     * [queue] enqueues the notification for a recipient uid and says whether it was stored; [ack] then
+     * sends server-received for the client's stanza id. Returns false for anything else (fetch...),
+     * which the caller passes to {@link #handle}. Always consumes the whole &lt;message&gt;.
+     */
+    public void handleQueued(XMLEventReader reader, Session session, String stanzaId,
+                             java.util.function.BiPredicate<String, String> queue, Runnable ack) {
+        ReactionRequest req = parseReactionFromMessage(reader);
+        if (req == null || req.messageId() == null || req.reaction() == null || req.to() == null) return;
+        if (!"add".equals(req.action()) && !"remove".equals(req.action())) {
+            if ("fetch".equals(req.action())) handleFetchReactions(req, session);
+            return;
+        }
+        if (req.reaction().length() > MAX_REACTION_LENGTH) { ack.run(); return; } // invalid: drop, but don't make the client retry forever
+        String toUid = req.to().contains("@") ? req.to().substring(0, req.to().indexOf('@')) : req.to();
+        String notification = String.format(
+                "<message id='%s' from='%s' type='chat'>" +
+                        "<reactions xmlns='%s' action='%s' message_id='%s' reaction='%s'/>" +
+                        "</message>",
+                escapeXml(stanzaId), escapeXml(session.getUid()), REACTION_NS,
+                "add".equals(req.action()) ? "added" : "removed",
+                escapeXml(req.messageId()), escapeXml(req.reaction()));
+        if (queue.test(toUid, notification)) ack.run();
+        else logger.warning("Couldn't queue reaction; the client will resend it");
     }
 
     // =========================================================================

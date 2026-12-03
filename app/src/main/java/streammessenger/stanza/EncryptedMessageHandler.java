@@ -198,7 +198,15 @@ public final class EncryptedMessageHandler implements StanzaHandler {
             if(event.isStartElement()){
                 StartElement sE = event.asStartElement();
                 String name = sE.getName().getLocalPart();
-                if(name.equals("reactions")) reactionHandler.handle(sE, reader, session);
+                if(name.equals("reactions")) {
+                    // Consumes the whole <message>: stop here (going on would parse the NEXT stanza)
+                    final String rid = id;
+                    final boolean blocked = db.isBlocked(bareJid(to), session.getUid()); // accepted silently, never delivered
+                    reactionHandler.handleQueued(reader, session, rid,
+                            (toUid, xml) -> blocked || delivery.enqueue(toUid, session.getUid(), "react:" + rid, "reaction", xml),
+                            () -> sendServerReceipt(session, rid));
+                    return;
+                }
                 if(name.equals("crdt-op")) crdtNoteHandler.handle(sE, reader, session);
             }
         } catch (XMLStreamException e) {

@@ -32,6 +32,11 @@ No push was being delivered at all. Causes and fixes:
 ### Follow-up: call result reason
 - Call summaries carry `reason` when a call wasn't completed: `busy`, `no-answer`, `cancelled` or `declined`.
 
+### Follow-up: reactions
+- **A reaction could swallow the next stanza.** The reaction parser reads to the end of the `<message>`, but the message handler kept going and parsed on into whatever came next on that connection. It now stops after a reaction.
+- **Reactions to offline people were dropped** (TODO), and removals looked up `uid@localhost`, so they may never have been delivered. Add and remove now go through the durable queue (id `react:<stanza id>`) and are acknowledged with `server-received` once queued. Reactions to someone who blocked you are accepted but not delivered.
+- Reactions up to 32 UTF-16 units (was 8, which rejected ZWJ emojis like 👨‍👩‍👧).
+
 ## [Unreleased] - 2026-12-03
 
 ### Status: end-to-end encrypted (Sender Keys)

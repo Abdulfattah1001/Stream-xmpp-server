@@ -332,12 +332,7 @@ public final class XMPPStreamProcessor {
                 }
 
                 session.touchActivity();
-                session.incrementInboundCount();
-
-                // Track for SM acks
-                if (session.hasStreamManagement()) {
-                    session.getSmState().incrementInbound();
-                }
+                session.incrementInboundCount(); // counts for Stream Management (once)
 
                 // Peek at the child to route to specific handlers
                 String iqNs = peekChildNamespace(reader, element);
@@ -373,11 +368,7 @@ public final class XMPPStreamProcessor {
                 }
 
                 session.touchActivity();
-                session.incrementInboundCount();
-
-                if (session.hasStreamManagement()) {
-                    session.getSmState().incrementInbound();
-                }
+                session.incrementInboundCount(); // counts for Stream Management (once)
 
                 // Peek at the child to route to specific handlers
                 String iqNs = peekChildNamespace(reader, element);

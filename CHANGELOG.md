@@ -24,6 +24,11 @@ No push was being delivered at all. Causes and fixes:
 - **Call log summary:** `duration` is now seconds from the answer (was milliseconds from the invite), `started-at` is the answer time, plus a new `status` (COMPLETED | MISSED | REJECTED). Same id `call-<sid>` for both people, so re-delivery doesn't duplicate it.
 - Bad `duration`/`started-at` numbers from clients no longer throw.
 
+### Stage 4: receipts
+- **Receipts are acknowledged.** A receipt now gets `server-received` (with the client's stanza id) only after it's durably queued for the other person. If queueing fails there's no ack, and the client resends it. Resends are harmless (same queue id).
+- Receipts forwarded to the other person keep a fixed id, `rcpt-<type>-<messageId>`.
+- **Stream Management counted `<iq>` and `<presence>` twice**, so `h` ran ahead of what the client sent and the client dropped unsent stanzas as "acked". Each stanza is now counted once.
+
 ## [Unreleased] - 2026-12-03
 
 ### Status: end-to-end encrypted (Sender Keys)

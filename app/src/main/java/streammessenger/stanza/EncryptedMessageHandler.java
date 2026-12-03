@@ -214,7 +214,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         session.touchActivity();
 
         if (parsed.isReceiptOnly()) {
-            routeReceipt(parsed, session, toContactId);
+            routeReceipt(parsed, session, toContactId, id);
             return;
         }
 
@@ -550,13 +550,21 @@ public final class EncryptedMessageHandler implements StanzaHandler {
      * Routes a delivery/read receipt back to the original sender.
      * Receipts should be stored in the database also
      */
-    private void routeReceipt(ParsedMessage p, Session sender, String toRaw) {
-        //String to = Ids.userId(toRaw), from = sender.getUserId();
-        String xml = "<message id='" + UUID.randomUUID().toString() + "' from='" + sender.getUid() + "' to='" + toRaw + "'><"
-                + p.receiptType() + " xmlns='urn:xmpp:receipts' id='" + escapeXml(p.receiptId()) + "'/></message>";
+    private void routeReceipt(ParsedMessage p, Session sender, String toRaw, String stanzaId) {
+        if (p.receiptId() == null || p.receiptId().isBlank()) return;
+        String queueId = "rcpt:" + p.receiptType() + ":" + p.receiptId();
+        // Deterministic ids: a resent receipt replaces the queued one, and the recipient sees the same id
+        String xml = "<message id='" + escapeXml("rcpt-" + p.receiptType() + "-" + p.receiptId()) + "' from='" + escapeXml(sender.getUid())
+                + "' to='" + escapeXml(toRaw) + "'><" + p.receiptType() + " xmlns='urn:xmpp:receipts' id='"
+                + escapeXml(p.receiptId()) + "'/></message>";
 
-        // deterministic id => idempotent, never duplicated
-        delivery.enqueue(toRaw, sender.getUid(), "rcpt:" + p.receiptType() + ":" + p.receiptId(), "receipt", xml);
+        // Acknowledge only once it's durably queued: the client keeps the receipt in its outbox until
+        // it gets server-received for its stanza id, and resends it after reconnecting otherwise.
+        if (delivery.enqueue(toRaw, sender.getUid(), queueId, "receipt", xml)) {
+            if (stanzaId != null && !stanzaId.isBlank()) sendServerReceipt(sender, stanzaId);
+        } else {
+            logger.warning("Couldn't queue " + p.receiptType() + " receipt; the client will resend it");
+        }
     }
 
     /**

@@ -63,6 +63,7 @@ public final class DeliveryService {
     public void arm(Session s) {
         log.info("ARMED CALLED");
         pump(s).armed = true; 
+        try { onArmed.accept(s.getUid()); } catch (RuntimeException ignored) {}
         request(s); 
     }
 
@@ -154,6 +155,23 @@ public final class DeliveryService {
             request(s);                                    // window reopened
         });
     }
+
+    /** True while the item is still waiting for the recipient's device to acknowledge it. */
+    public boolean isQueued(String toUser, String messageId, String kind) {
+        String bareTo = toUser.contains("@") ? toUser.substring(0, toUser.indexOf('@')) : toUser;
+        try { return repo.isQueued(bareTo, messageId, kind); }
+        catch (SQLException e) { log.warning("isQueued: " + e); return false; }
+    }
+
+    /** True if the user has a session that can take stanzas now. */
+    public boolean isReachable(String toUser) {
+        String bareTo = toUser.contains("@") ? toUser.substring(0, toUser.indexOf('@')) : toUser;
+        return registry.bestReadySession(bareTo).isPresent();
+    }
+
+    private volatile java.util.function.Consumer<String> onArmed = uid -> {};
+    /** Called with the user id when a session becomes ready (used to reset push coalescing). */
+    public void setOnArmed(java.util.function.Consumer<String> c) { this.onArmed = c; }
 
     public void ackNow(String userId, List<Long> seqs) throws SQLException { repo.ack(userId, seqs); }
     public void reassign(String oldSid, String newSid) throws SQLException { repo.reassignSession(oldSid, newSid); }

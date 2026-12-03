@@ -1,16 +1,20 @@
 package streammessenger.push;
 
+import com.google.auth.oauth2.GoogleCredentials;
+import com.google.auth.oauth2.ServiceAccountCredentials;
+import com.google.firebase.FirebaseApp;
+import com.google.firebase.FirebaseOptions;
+import com.google.firebase.messaging.AndroidConfig;
+import com.google.firebase.messaging.FirebaseMessaging;
+import com.google.firebase.messaging.FirebaseMessagingException;
+import com.google.firebase.messaging.Message;
+import com.google.firebase.messaging.MessagingErrorCode;
 
-import javax.net.ssl.HttpsURLConnection;
-import java.io.*;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
-import java.security.KeyFactory;
-import java.security.PrivateKey;
-import java.security.Signature;
-import java.security.spec.PKCS8EncodedKeySpec;
+import java.io.IOException;
 import java.time.Clock;
-import java.util.Base64;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.*;
 import java.util.logging.Logger;
 
@@ -18,448 +22,201 @@ import streammessenger.config.ServerConfig;
 import streammessenger.db.DatabaseManager;
 
 /**
- * Push notification delivery via FCM (Android) and APNs (iOS).
- * <p>
- * Called when:
- *  - A message arrives for an offline user
- *  - A group message arrives and members are offline
- *  - A status is posted by a contact
- *  - A call is incoming
- * <p>
- * Notification payload is MINIMAL by design:
- *  - We do NOT send message content in push
- *  - We send only: "you have a new message from X"
- *  - Client fetches the actual content via XMPP on wake
- * <p>
- * Why minimal push:
- *  - Push passes through Google/Apple servers
- *  - Sending ciphertext in push is redundant (app will fetch anyway)
- *  - Sending plaintext in push violates E2E encryption
+ * Push notifications via FCM (Android) and APNs (iOS).
+ *
+ * <p>FCM goes through the Firebase Admin SDK, which handles OAuth, JSON and error codes. (The earlier
+ * hand-written client sent invalid JSON for call/group/status pushes, and read the OAuth token with
+ * its quotes attached, so every push failed with 400 or 401.)
+ *
+ * <p>Message pushes carry only what the app needs to show the notification itself: the Signal
+ * ciphertext (end-to-end encrypted; Google can't read it), never plaintext. A ciphertext too big for
+ * FCM's 4 KB data limit is left out; the push then only wakes the app, which fetches over XMPP.
  */
 public final class PushNotificationService {
 
-    private static final Logger logger =
-            Logger.getLogger(PushNotificationService.class.getName());
+    private static final Logger logger = Logger.getLogger(PushNotificationService.class.getName());
 
-    // FCM HTTP v1 API endpoint
-    private static final String FCM_URL =
-            "https://fcm.googleapis.com/v1/projects/%s/messages:send";
+    // APNs endpoints
+    private static final String APNS_URL = "https://api.push.apple.com/3/device/%s";
+    private static final String APNS_SANDBOX_URL = "https://api.sandbox.push.apple.com/3/device/%s";
 
-    // APNs endpoint (production)
-    private static final String APNS_URL =
-            "https://api.push.apple.com/3/device/%s";
+    /** FCM's data payload limit is 4096 bytes in total; leave room for the other keys. */
+    private static final int MAX_CONTENT_CHARS = 3000;
+    /** A call push that arrives late must not ring. */
+    private static final long CALL_TTL_MS = 30_000;
+    private static final long MESSAGE_TTL_MS = 28L * 24 * 3600 * 1000;
 
-    // APNs endpoint (sandbox for dev)
-    private static final String APNS_SANDBOX_URL =
-            "https://api.sandbox.push.apple.com/3/device/%s";
-
-    private final String PRIVATE_KEY;
-    private final String CLIENT_EMAIL;
-    private final String fcmProjectId;
     private final String apnsBundleId;
     private final boolean isDev;
     private final DatabaseManager db;
+    private final FirebaseMessaging fcm; // null if credentials are missing
 
-    // Thread pool for async push delivery
     private final ExecutorService executor = new ThreadPoolExecutor(
-            2, 20,
-            60L, TimeUnit.SECONDS,
-            new LinkedBlockingQueue<>(1000),
-            new ThreadPoolExecutor.CallerRunsPolicy()
+            2, 20, 60L, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(5000),
+            new ThreadPoolExecutor.DiscardOldestPolicy() // never block a stream thread on push
     );
 
-    // FCM OAuth2 token cache
-    private volatile String fcmAccessToken;
-    private volatile long fcmTokenExpiresAt = 0;
+    private static volatile PushNotificationService instance = null;
 
-    private static PushNotificationService instance = null;
-
-    public PushNotificationService(String fcmProjectId,
-                                   String apnsBundleId,
-                                   boolean isDev,
+    public PushNotificationService(String fcmProjectId, String apnsBundleId, boolean isDev,
                                    DatabaseManager db, ServerConfig config) {
-        this.fcmProjectId          = fcmProjectId;
-        this.apnsBundleId          = apnsBundleId;
-        this.isDev                 = isDev;
-        this.db                    = db;
-        this.PRIVATE_KEY = System.getenv("PRIVATE_KEY");
-        this.CLIENT_EMAIL = config.getClientEmail();
+        this.apnsBundleId = apnsBundleId;
+        this.isDev = isDev;
+        this.db = db;
+        this.fcm = initFcm(fcmProjectId, config.getClientEmail(), System.getenv("PRIVATE_KEY"));
         instance = this;
-
     }
 
-    public static PushNotificationService getInstance() {
-        return instance;
+    public static PushNotificationService getInstance() { return instance; }
+
+    private static FirebaseMessaging initFcm(String projectId, String clientEmail, String privateKeyPem) {
+        if (projectId == null || clientEmail == null || privateKeyPem == null || privateKeyPem.isBlank()) {
+            logger.severe("Push disabled: FCM project id, client email or PRIVATE_KEY is missing");
+            return null;
+        }
+        try {
+            // Env vars often hold the PEM with literal "\n"
+            String pem = privateKeyPem.replace("\\n", "\n");
+            GoogleCredentials credentials = ServiceAccountCredentials.fromPkcs8(
+                    null, clientEmail, pem, null,
+                    List.of("https://www.googleapis.com/auth/firebase.messaging"));
+            FirebaseOptions options = FirebaseOptions.builder()
+                    .setCredentials(credentials)
+                    .setProjectId(projectId)
+                    .build();
+            FirebaseApp app = FirebaseApp.getApps().stream()
+                    .filter(a -> a.getName().equals("push")).findFirst()
+                    .orElseGet(() -> FirebaseApp.initializeApp(options, "push"));
+            logger.info("Push enabled (FCM project " + projectId + ")");
+            return FirebaseMessaging.getInstance(app);
+        } catch (IOException | RuntimeException e) {
+            logger.severe("Push disabled: bad FCM credentials: " + e);
+            return null;
+        }
     }
 
     // =========================================================================
     // Public API
     // =========================================================================
 
-
     /**
-     * Sends a "new message" push notification.
-     * Called when a message is stored offline.
+     * A 1:1 message for someone who isn't connected. Carries the ciphertext so the app can decrypt
+     * and show it without connecting first (left out if too big for FCM).
      */
-    public void sendMessageNotification(String toUserId,
-                                        String messageId,
-                                        String senderId,
-                                        String messageType,
-                                        String content) {
+    public void sendMessageNotification(String toUserId, String messageId, String senderId,
+                                        String messageType, String content) {
         executor.execute(() -> {
-            DatabaseManager.PushTarget target = db.getPushTarget(toUserId);
-            if (target == null || target.pushToken() == null) return;
-            String errorCode = null;
-            boolean success = false;
-
-            try{
-                String accessToken = getFCMAccessToken();
-                String url = String.format(FCM_URL, fcmProjectId);
-
-                // Build FCM v1 payload
-                String payload = String.format("""
-                        {
-                          "message": {
-                            "token": "%s",
-                            "data": {
-                              "type": "chat",
-                              "sender_id": "%s",
-                              "msg_type": "%s",
-                              "msg_id": "%s",
-                              "content": "%s",
-                              "timestamp": "%s"
-                            },
-                            "android": {
-                              "priority": "HIGH"
-                            }
-                          }
-                        }
-                        """, target.pushToken(), senderId, messageType, messageId, content, Clock.systemUTC().instant().getEpochSecond());
-
-               success = postJson(url, payload,
-                       "Bearer " + accessToken);
-
-            } catch (Exception e) {
-                errorCode = e.getMessage();
-                logger.warning("Push failed for userId=" + toUserId + ": " + e.getMessage());
-            }
-
-            if (!success && "TOKEN_EXPIRED".equals(errorCode)) {
-                // Token is invalid - clear it so we stop trying
-                db.clearPushToken(toUserId, target.pushToken());
-            }
+            Map<String, String> data = new HashMap<>();
+            data.put("type", "chat");
+            data.put("sender_id", senderId);
+            data.put("msg_type", messageType == null ? "text" : messageType);
+            data.put("msg_id", messageId);
+            data.put("timestamp", String.valueOf(Clock.systemUTC().instant().getEpochSecond()));
+            if (content != null && content.length() <= MAX_CONTENT_CHARS) data.put("content", content);
+            deliver(toUserId, data, MESSAGE_TTL_MS, null, null);
         });
     }
 
-    /**
-     * Sends a "missed call" push notification.
-     */
-    public void sendCallNotification(String toUserId,
-                                      String callerId,
-                                      String callType,
-                                      String callId) {
+    /** Wakes the app so it connects and syncs (group messages and anything else queued). No content. */
+    public void sendWake(String toUserId, String reason) {
         executor.execute(() -> {
-            DatabaseManager.PushTarget target = db.getPushTarget(toUserId);
-            if (target == null || target.pushToken() == null) return;
+            Map<String, String> data = new HashMap<>();
+            data.put("type", "wake");
+            data.put("reason", reason == null ? "" : reason);
+            deliver(toUserId, data, MESSAGE_TTL_MS, null, null);
+        });
+    }
 
+    /** Legacy entry point (stanza/CallHandler). */
+    public void sendCallNotification(String toUserId, String callerId, String callType, String callId) {
+        sendPushCallNotification(toUserId, "", callType, callId, callerId);
+    }
+
+    /**
+     * Incoming call. [roomName] is the Twilio room the app joins; [fromId] the caller's uid.
+     * Short TTL: a call push delivered after the call is over must not ring.
+     */
+    public void sendPushCallNotification(String toUserId, String roomName, String callType, String callId, String fromId) {
+        executor.execute(() -> {
+            Map<String, String> data = new HashMap<>();
+            data.put("type", "video");
+            data.put("call_type", callType == null ? "video" : callType);
+            data.put("sender_id", fromId == null ? "" : fromId);
+            data.put("name", roomName == null ? "" : roomName);
+            data.put("sessionId", callId == null ? "" : callId);
             String emoji = "video".equals(callType) ? "📹" : "📞";
-            sendPush(target,
-                    emoji + " Incoming " + callType + " call",
-                    callerId,
-                    "call",
-                    toUserId, callId, null);
+            deliver(toUserId, data, CALL_TTL_MS, emoji + " Incoming " + callType + " call", fromId);
         });
     }
 
-    public void sendPushCallNotification(String toUserId,
-                                         String callerDisplayName,
-                                         String callType,
-                                         String callId, String fromId){
+    /** Tells the callee's phone to stop ringing (caller hung up, call answered elsewhere, timed out). */
+    public void sendCallCancelled(String toUserId, String callId, String reason) {
         executor.execute(() -> {
-
-            DatabaseManager.PushTarget target = db.getPushTarget(toUserId);
-
-            if(target == null || target.pushToken() == null) return;
-
-            String emoji = "video".equals(callType) ? "📹" : "📞";
-
-            sendPush(target,
-                    emoji + " Incoming " + callType + " call",
-                    callerDisplayName,
-                    "video",
-                    toUserId, callId, fromId);
+            Map<String, String> data = new HashMap<>();
+            data.put("type", "call_cancel");
+            data.put("sessionId", callId == null ? "" : callId);
+            data.put("reason", reason == null ? "" : reason);
+            deliver(toUserId, data, CALL_TTL_MS, null, null);
         });
     }
 
-
-    /**
-     * Sends a "new group message" push notification.
-     */
-    public void sendGroupMessageNotification(String toUserId,
-                                              String groupName,
-                                              String senderName,
-                                              String messageType) {
-        executor.execute(() -> {
-            DatabaseManager.PushTarget target = db.getPushTarget(toUserId);
-            if (target == null || target.pushToken() == null) return;
-
-            String body = switch (messageType) {
-                case "image" -> senderName + ": 📷 Photo";
-                case "video" -> senderName + ": 🎥 Video";
-                case "audio" -> senderName + ": 🎤 Voice message";
-                default       -> senderName + ": New message";
-            };
-
-            sendPush(target, groupName, body,
-                    "group_message", toUserId, null, null);
-        });
+    public void sendGroupMessageNotification(String toUserId, String groupName, String senderName, String messageType) {
+        sendWake(toUserId, "group");
     }
 
-    /**
-     * Sends a "new status" push notification to a follower.
-     */
-    public void sendStatusNotification(String toUserId,
-                                        String authorName) {
-        executor.execute(() -> {
-            DatabaseManager.PushTarget target = db.getPushTarget(toUserId);
-            if (target == null || target.pushToken() == null) return;
-
-            sendPush(target,
-                    authorName + " posted a status",
-                    "Tap to view",
-                    "status", toUserId, null, null);
-        });
+    public void sendStatusNotification(String toUserId, String authorName) {
+        sendWake(toUserId, "status");
     }
 
-    /**
-     * Sends a "new blog post" push notification.
-     */
-    public void sendBlogNotification(String toUserId,
-                                      String authorName,
-                                      String blogTitle) {
-        executor.execute(() -> {
-            DatabaseManager.PushTarget target = db.getPushTarget(toUserId);
-            if (target == null || target.pushToken() == null) return;
-
-            sendPush(target,
-                    authorName + " published an article",
-                    blogTitle,
-                    "blog", toUserId, null, null);
-        });
+    public void sendBlogNotification(String toUserId, String authorName, String blogTitle) {
+        sendWake(toUserId, "blog");
     }
 
     // =========================================================================
     // Core delivery
     // =========================================================================
 
-    private void sendPush(DatabaseManager.PushTarget target,
-                           String title,
-                           String body, // Name
-                           String type,
-                           String toUserId,
-                           String referenceId,
-                          String callerId) {
-        // Idempotency key prevents duplicate pushes
-        String idempotencyKey = type + ":" + toUserId + ":"
-                + System.currentTimeMillis() / 60_000; // 1-minute window
-
-        boolean success = false;
-
-        String errorCode = null;
-
-        try {
-            if ("android".equalsIgnoreCase(target.platform())) {
-                success = sendFCM(target.pushToken(), title, body, type, referenceId, callerId);
-            } else if ("ios".equalsIgnoreCase(target.platform())) {
-                success = sendAPNs(target.pushToken(), title, body,
-                        type, referenceId);
+    private void deliver(String toUserId, Map<String, String> data, long ttlMs, String apnsTitle, String apnsBody) {
+        DatabaseManager.PushTarget target = db.getPushTarget(toUserId);
+        if (target == null || target.pushToken() == null) {
+            logger.fine("No push token for " + toUserId);
+            return;
+        }
+        if ("ios".equalsIgnoreCase(target.platform())) {
+            try {
+                sendAPNs(target.pushToken(), apnsTitle != null ? apnsTitle : "New message",
+                        apnsBody != null ? apnsBody : "", data.get("type"), data.getOrDefault("msg_id", data.get("sessionId")));
+            } catch (Exception e) {
+                logger.warning("APNs push failed for " + toUserId + ": " + e.getMessage());
             }
-        } catch (Exception e) {
-            errorCode = e.getMessage();
-            logger.warning("Push failed for userId=" + toUserId + ": " + e.getMessage());
+            return;
         }
-
-        if (!success && "TOKEN_EXPIRED".equals(errorCode)) {
-            // Token is invalid - clear it so we stop trying
-            db.clearPushToken(toUserId, target.pushToken());
-        }
-    }
-
-    // =========================================================================
-    // FCM (Android)
-    // =========================================================================
-
-    private boolean sendFCM(String token,
-                              String title,
-                              String body,
-                              String type,
-                              String referenceId,
-                            String senderId) throws IOException {
-
-        String accessToken = getFCMAccessToken();
-        String url = String.format(FCM_URL, fcmProjectId);
-
-        // Build FCM v1 payload
-        String payload = String.format("""
-                        {
-                          "message": {
-                            "token": "%s",
-                            "data": {
-                              "type": "%s",
-                              "sender_id": "%s",
-                              "name": "%s",
-                              "sessionId": "%s"
-                            },
-                            "android": {
-                              "priority": "HIGH",
-                            }
-                          }
-                        }
-            """,
-                escapeJson(token),
-                type,
-                senderId,
-                body,
-                referenceId != null ? referenceId : ""
-        );
-
-        return postJson(url, payload,
-                "Bearer " + accessToken);
-    }
-
-    /**
-     * Gets or refreshes the FCM OAuth2 access token.
-     * FCM v1 requires OAuth2 - not the legacy server key.
-     * <p>
-     * In production: use a proper OAuth2 library or Google Auth Library.
-     * Here: simplified JWT-based token generation.
-     */
-    private synchronized String getFCMAccessToken() throws IOException {
-        if (fcmAccessToken != null
-                && System.currentTimeMillis() < fcmTokenExpiresAt - 60_000) {
-            return fcmAccessToken;
-        }
-
-        // Build JWT for Google OAuth2
-        // In production: parse the service account JSON properly
-        // This is a simplified placeholder
-        String jwt = buildServiceAccountJWT();
-
-        String tokenUrl = "https://oauth2.googleapis.com/token";
-        String payload = "grant_type=urn%3Aietf%3Aparams%3Aoauth%3A"
-                + "grant-type%3Ajwt-bearer&assertion=" + jwt;
-
-        // POST to get access token
-        URL url = new URL(tokenUrl);
-        HttpsURLConnection conn =
-                (HttpsURLConnection) url.openConnection();
-        conn.setDoOutput(true);
-        conn.setRequestMethod("POST");
-        conn.setRequestProperty("Content-Type",
-                "application/x-www-form-urlencoded");
-
-        try (OutputStream os = conn.getOutputStream()) {
-            os.write(payload.getBytes(StandardCharsets.UTF_8));
-        }
-
-        String response;
-        try (InputStream is = conn.getInputStream()) {
-            response = new String(is.readAllBytes(), StandardCharsets.UTF_8);
-        }
-
-        // Parse access_token from response
-        String token = extractJsonValue(response, "access_token");
-        String expiresIn = extractJsonValue(response, "expires_in");
-
-        fcmAccessToken = token;
-        fcmTokenExpiresAt = System.currentTimeMillis()
-                + (Long.parseLong(expiresIn) * 1000);
-
-        return fcmAccessToken;
-    }
-
-    private String buildServiceAccountJWT() {
-
-        long now = System.currentTimeMillis() / 1000;
-
-        String headerJson =
-                "{\"alg\":\"RS256\",\"typ\":\"JWT\"}";
-
-        String claimsJson = String.format(
-                "{\"iss\":\"%s\","
-                        + "\"scope\":\"https://www.googleapis.com/auth/firebase.messaging\","
-                        + "\"aud\":\"https://oauth2.googleapis.com/token\","
-                        + "\"iat\":%d,"
-                        + "\"exp\":%d}",
-                CLIENT_EMAIL,
-                now,
-                now + 3600
-        );
-
-        String header = Base64.getUrlEncoder()
-                .withoutPadding()
-                .encodeToString(
-                        headerJson.getBytes(StandardCharsets.UTF_8));
-
-        String claims = Base64.getUrlEncoder()
-                .withoutPadding()
-                .encodeToString(
-                        claimsJson.getBytes(StandardCharsets.UTF_8));
-
-        String unsignedJwt = header + "." + claims;
-
-        PrivateKey privateKey;
-
+        if (fcm == null) return;
+        Message message = Message.builder()
+                .setToken(target.pushToken())
+                .putAllData(data)
+                .setAndroidConfig(AndroidConfig.builder()
+                        .setPriority(AndroidConfig.Priority.HIGH)
+                        .setTtl(ttlMs)
+                        .build())
+                .build();
         try {
-            privateKey = loadPrivateKey(PRIVATE_KEY);
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
-
-        String signature =
-                rsaSign(unsignedJwt, privateKey);
-
-        return unsignedJwt + "." + signature;
-    }
-
-    private PrivateKey loadPrivateKey(String pem)
-            throws Exception {
-        String content = pem
-                .replace("***PRIVATE KEY REMOVED***", "")
-                .replace("\\n", "")
-                .replace("\n", "");
-
-        byte[] decoded =
-                Base64.getDecoder().decode(content);
-
-        PKCS8EncodedKeySpec spec =
-                new PKCS8EncodedKeySpec(decoded);
-
-        KeyFactory keyFactory =
-                KeyFactory.getInstance("RSA");
-
-        return keyFactory.generatePrivate(spec);
-    }
-
-    private String rsaSign(String data, PrivateKey privateKey) {
-        try {
-            Signature signature = Signature.getInstance("SHA256withRSA");
-            signature.initSign(privateKey);
-            signature.update(data.getBytes(StandardCharsets.UTF_8));
-
-            byte[] signed = signature.sign();
-
-            return Base64.getUrlEncoder()
-                    .withoutPadding()
-                    .encodeToString(signed);
-
-        } catch (Exception e) {
-            throw new RuntimeException(e);
+            fcm.send(message);
+            logger.fine("Push " + data.get("type") + " sent to " + toUserId);
+        } catch (FirebaseMessagingException e) {
+            MessagingErrorCode code = e.getMessagingErrorCode();
+            logger.warning("FCM push failed for " + toUserId + " (" + code + "): " + e.getMessage());
+            if (code == MessagingErrorCode.UNREGISTERED || code == MessagingErrorCode.SENDER_ID_MISMATCH) {
+                db.clearPushToken(toUserId, target.pushToken()); // dead token: stop using it
+            }
+        } catch (RuntimeException e) {
+            logger.warning("FCM push failed for " + toUserId + ": " + e);
         }
     }
 
     // =========================================================================
-    // APNs (iOS)
+    // APNs (iOS) - unchanged; still needs the .p8 key (getAPNsToken)
     // =========================================================================
 
     private boolean sendAPNs(String deviceToken,
@@ -535,66 +292,6 @@ public final class PushNotificationService {
         // In production: implement with the auth key from Apple
         throw new UnsupportedOperationException(
             "Implement APNs JWT with .p8 auth key");
-    }
-
-    // =========================================================================
-    // Helpers
-    // =========================================================================
-
-    private boolean postJson(String urlStr, String payload,
-                             String authValue)
-            throws IOException {
-
-        URL url = new URL(urlStr);
-        HttpsURLConnection conn = (HttpsURLConnection) url.openConnection();
-        conn.setDoOutput(true);
-        conn.setRequestMethod("POST");
-        conn.setRequestProperty("Content-Type", "application/json");
-        conn.setRequestProperty("Authorization", authValue);
-        conn.setConnectTimeout(5_000);
-        conn.setReadTimeout(10_000);
-
-        try (OutputStream os = conn.getOutputStream()) {
-            os.write(payload.getBytes(StandardCharsets.UTF_8));
-        }
-
-        int status = conn.getResponseCode();
-
-        if (status >= 200 && status < 300) return true;
-
-        // Read error body
-        String error = "";
-        try (InputStream es = conn.getErrorStream()) {
-            if (es != null) {
-                error = new String(es.readAllBytes(), StandardCharsets.UTF_8);
-            }
-        }
-
-        logger.warning("Push HTTP " + status + ": " + error);
-
-        if (error.contains("UNREGISTERED") || error.contains("InvalidRegistration")) {
-            throw new IOException("TOKEN_EXPIRED");
-        }
-
-        return false;
-    }
-
-    private String extractJsonValue(String json, String key) {
-        String search = "\"" + key + "\":\"";
-        int idx = json.indexOf(search);
-        if (idx == -1) {
-            // Try without quotes (for numbers)
-            search = "\"" + key + "\":";
-            idx = json.indexOf(search);
-            if (idx == -1) return "0";
-            int start = idx + search.length();
-            int end   = json.indexOf(",", start);
-            if (end == -1) end = json.indexOf("}", start);
-            return json.substring(start, end).trim();
-        }
-        int start = idx + search.length();
-        int end = json.indexOf("\"", start);
-        return json.substring(start, end);
     }
 
     private String escapeJson(String s) {

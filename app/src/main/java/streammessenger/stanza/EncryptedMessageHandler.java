@@ -340,9 +340,6 @@ public final class EncryptedMessageHandler implements StanzaHandler {
 
         ringTimeout.put(sid, timeout);
 
-        PushNotificationService.getInstance()
-                .sendPushCallNotification(toContactId, parsed.roomName(), "video", parsed.callId(), callerSession.getUid());
-
         logger.info("Call initiated: SID: " + sid);
     }
 
@@ -480,7 +477,33 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         } else {
             // Normal message stanza
             sendServerReceipt(sender, messageId);
+            notifyIfAway(toRaw, sender.getUid(), messageId, parsed);
         }
+    }
+
+    /** Hidden 1:1 types: handled silently by the app, never worth waking a phone for. */
+    private static final java.util.Set<String> SILENT_TYPES = java.util.Set.of("status_key", "poll_vote", "status_like");
+
+    /**
+     * Push for a new 1:1 message when the recipient can't get it live: no ready session, or a session
+     * that hasn't acknowledged it within 15 s (a phone that lost its network without closing the
+     * socket still looks connected until the keep-alive notices).
+     */
+    private void notifyIfAway(String toRaw, String fromUid, String messageId, ParsedMessage parsed) {
+        if (parsed.msgType() != null && SILENT_TYPES.contains(parsed.msgType())) return;
+        PushNotificationService push = PushNotificationService.getInstance();
+        if (push == null) return;
+        String to = bareJid(toRaw);
+        if (!delivery.isReachable(to)) {
+            push.sendMessageNotification(to, messageId, fromUid, parsed.msgType(), parsed.encryptedContent());
+            return;
+        }
+        scheduler.schedule(() -> {
+            if (delivery.isQueued(to, messageId, "chat")) {
+                logger.info("Message " + messageId + " not acknowledged by " + to + " after 15 s: pushing");
+                push.sendMessageNotification(to, messageId, fromUid, parsed.msgType(), parsed.encryptedContent());
+            }
+        }, 15, TimeUnit.SECONDS);
     }
 
     private void routeDeletedMessage(ParsedMessage p, Session sender, String toContactId, String messageId) {

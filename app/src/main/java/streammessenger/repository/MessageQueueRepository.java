@@ -36,6 +36,16 @@ public final class MessageQueueRepository {
         }
     }
 
+    /** True while (to, id, kind) is still queued, i.e. the device hasn't acknowledged it. */
+    public boolean isQueued(String to, String messageId, String kind) throws SQLException {
+        try (Connection c = pool.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT 1 FROM message_queue WHERE to_user_id=? AND message_id=? AND kind=? LIMIT 1")) {
+            ps.setString(1, to); ps.setString(2, messageId); ps.setString(3, kind);
+            try (ResultSet r = ps.executeQuery()) { return r.next(); }
+        }
+    }
+
     public record Row(String to, String from, String messageId, String kind, String payload) {}
     public void enqueueBatch(List<Row> rows, long ttlSeconds) throws SQLException {
         String sql = "INSERT INTO message_queue (message_id,to_user_id,from_user_id,kind,payload,expires_at) "

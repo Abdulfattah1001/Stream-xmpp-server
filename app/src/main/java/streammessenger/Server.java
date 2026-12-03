@@ -43,6 +43,7 @@ import streammessenger.mutlidevice.DeviceManager;
 import streammessenger.mutlidevice.MultiDeviceMessageHandler;
 import streammessenger.profile.ProfileStore;
 import streammessenger.push.PushNotificationService;
+import streammessenger.sync.OfflineNotifier;
 import streammessenger.repository.MessageQueueRepository;
 import streammessenger.roster.PrivacyEngine;
 import streammessenger.roster.RosterManager;
@@ -240,13 +241,17 @@ public class Server {
                 registry,
                 "conference."+config.getDomainName());
 
+        // Push first: the delivery service wakes offline users through it
+        this.pushService = new PushNotificationService(
+                config.getFcmProjectId(),
+                config.getApnsBundleId(),
+                config.isDev(),
+                db, config
+        );
+        OfflineNotifier offlineNotifier = new OfflineNotifier(pushService);
         this.messageQueueRepository = new MessageQueueRepository(connectionPool);
-        this.deliveryService = new DeliveryService(messageQueueRepository, registry, new BiConsumer<String, String>() {
-            @Override
-            public void accept(String s, String messageId) {
-                logger.info("User is offline to receive message "+messageId);
-            }
-        });
+        this.deliveryService = new DeliveryService(messageQueueRepository, registry, offlineNotifier);
+        this.deliveryService.setOnArmed(offlineNotifier::onUserConnected);
 
         try{
             this.authController = new AuthController(3004, this.db, firebaseTokenVerifier, sessionTokenService);
@@ -261,13 +266,6 @@ public class Server {
 
         this.cleanupTask = new CleanupTask(connectionPool);
 
-        // Push notifications
-        this.pushService = new PushNotificationService(
-                config.getFcmProjectId(),
-                config.getApnsBundleId(),
-                config.isDev(),
-                db, config
-        );
 
         // Voice/Video call signaling
         this.callHandler = new CallSignalingHandler(

@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented here
 
+## [Unreleased] - review fixes (branch `review-fixes`; revert point: tag `pre-review-fixes-2026-12-03`)
+
+### Stage 1: push notifications
+No push was being delivered at all. Causes and fixes:
+- **1:1 messages never pushed.** Nothing called `sendMessageNotification`, and the offline hook in `Server.java` only logged. `EncryptedMessageHandler.notifyIfAway` now pushes when the recipient has no ready session, or when a session hasn't acknowledged the message after 15 s (a dead socket can still look connected). The push carries the Signal ciphertext, never plaintext, and leaves it out if it's over 3,000 chars (FCM limit 4 KB). Status keys, poll votes and status likes never push.
+- **Every FCM request failed.** Call/group/status pushes had a trailing comma (invalid JSON, HTTP 400), and the OAuth token was read with its quotes attached (HTTP 401). FCM now goes through the Firebase Admin SDK (already a dependency), with credentials from `PRIVATE_KEY` and the configured client email and project. Missing or bad credentials are logged once at startup ("Push disabled: …").
+- **Tokens read from the wrong table.** `getPushTarget` read only `devices`, while login and token refresh write `session_tokens`. It now uses the most recently updated token from either table.
+- **Token updates failed.** `updatePushToken` used a subquery on the table it updates (MySQL error 1093); it now uses `ORDER BY … LIMIT 1`.
+- **Dead tokens.** `clearPushToken` cleared the wrong table. It now clears both, and runs on `UNREGISTERED` / `SENDER_ID_MISMATCH` from FCM.
+- **Groups.** Offline group members get a data-only wake push (coalesced per user by `OfflineNotifier`, now wired in).
+- **Calls.** The incoming-call push was sent twice; it's now sent once, with a 30 s TTL so a late push doesn't ring after the call is over.
+- The push executor no longer runs pushes on the caller's thread when its queue is full.
+
 ## [Unreleased] - 2026-12-03
 
 ### Status: end-to-end encrypted (Sender Keys)

@@ -11,7 +11,9 @@ public class OfflineNotifier implements BiConsumer<String, String> {
     private static final Logger log = Logger.getLogger(OfflineNotifier.class.getName());
     
     // Only these message kinds trigger a high-priority device wake
-    private static final Set<String> PUSHABLE = Set.of("chat", "msg", "call");
+    // 1:1 chat pushes are sent by EncryptedMessageHandler (they carry the ciphertext); calls by the
+    // call handler. Here: group messages, which only need a wake-up.
+    private static final Set<String> PUSHABLE = Set.of("group");
     
     private final ConcurrentHashMap<String, PushState> pushState = new ConcurrentHashMap<>();
     private final PushNotificationService push; // Your FCM API client
@@ -43,6 +45,6 @@ public class OfflineNotifier implements BiConsumer<String, String> {
         if (st.lastPushAt > st.lastConnectAt && now - st.lastPushAt < 60_000) return;    
         
         st.lastPushAt = now;
-        //push.sendWake(userId);          // data-only, high priority, NO content
+        if (push != null) push.sendWake(userId, kind); // data-only, high priority, NO content
     }
 }

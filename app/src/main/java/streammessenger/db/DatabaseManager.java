@@ -1011,13 +1011,10 @@ public final class DatabaseManager {
                 platform     = ?
             WHERE user_id    = ?
               AND revoked_at IS NULL
-              AND last_used_at = (
-                  SELECT MAX(last_used_at)
-                  FROM session_tokens
-                  WHERE user_id   = ?
-                    AND revoked_at IS NULL
-              )
+            ORDER BY last_used_at DESC
+            LIMIT 1
             """;
+        // (MySQL can't read session_tokens in a subquery of an UPDATE on it: error 1093.)
 
         try (Connection conn = pool.getConnection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
@@ -1025,7 +1022,6 @@ public final class DatabaseManager {
             stmt.setString(1, pushToken);
             stmt.setString(2, platform);
             stmt.setString(3, userId);
-            stmt.setString(4, userId);
             stmt.executeUpdate();
             conn.commit();
 
@@ -2751,25 +2747,32 @@ public final class DatabaseManager {
      * that's likely the user's primary device.
      */
     public PushTarget getPushTarget(String userId) {
+        // Tokens are stored per device (devices) and per login (session_tokens, set at login and
+        // on token refresh). Use whichever was updated most recently.
         String sql = """
-            SELECT
-                dv.push_token,
-                dv.platform,
-                dv.device_label,
-                u.username
-            FROM devices dv
-            INNER JOIN users u ON u.user_id = dv.user_id
-            WHERE dv.user_id    = ?
-              AND dv.push_token IS NOT NULL
-              AND u.active = true
-              AND u.deleted_at IS NULL
-            ORDER BY dv.last_seen_at DESC
+            SELECT t.push_token, t.platform, t.device_label, u.username
+            FROM (
+                SELECT dv.push_token, dv.platform, dv.device_label,
+                       COALESCE(dv.push_token_updated_at, dv.last_seen_at, dv.created_at) AS ts
+                FROM devices dv
+                WHERE dv.user_id = ? AND dv.push_token IS NOT NULL AND dv.push_token <> ''
+                UNION ALL
+                SELECT st.push_token, COALESCE(st.platform, 'android'), st.device_label, st.last_used_at AS ts
+                FROM session_tokens st
+                WHERE st.user_id = ? AND st.push_token IS NOT NULL AND st.push_token <> ''
+                  AND st.revoked_at IS NULL
+            ) t
+            INNER JOIN users u ON u.user_id = ?
+            WHERE u.active = true AND u.deleted_at IS NULL
+            ORDER BY t.ts DESC
             LIMIT 1
             """;
         try (Connection conn = pool.getConnection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
 
             stmt.setString(1, userId);
+            stmt.setString(2, userId);
+            stmt.setString(3, userId);
 
             try (ResultSet rs = stmt.executeQuery()) {
                 if (!rs.next()) return null;
@@ -2794,23 +2797,19 @@ public final class DatabaseManager {
      * Prevents repeatedly sending to a dead token.
      */
     public void clearPushToken(String userId, String invalidToken) {
-        String sql = """
-            UPDATE session_tokens
-            SET push_token = NULL
-            WHERE user_id   = ?
-              AND push_token = ?
-            """;
-
-        try (Connection conn = pool.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
-
-            stmt.setString(1, userId);
-            stmt.setString(2, invalidToken);
-            stmt.executeUpdate();
+        // The token can be in either table (see getPushTarget)
+        try (Connection conn = pool.getConnection()) {
+            for (String sql : List.of(
+                    "UPDATE session_tokens SET push_token = NULL WHERE user_id = ? AND push_token = ?",
+                    "UPDATE devices SET push_token = NULL WHERE user_id = ? AND push_token = ?")) {
+                try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+                    stmt.setString(1, userId);
+                    stmt.setString(2, invalidToken);
+                    stmt.executeUpdate();
+                }
+            }
             conn.commit();
-
             logger.info("Cleared invalid push token for userId=" + userId);
-
         } catch (SQLException e) {
             logger.warning("clearPushToken error: " + e.getMessage());
         }

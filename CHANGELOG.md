@@ -2,6 +2,29 @@
 
 All notable changes to this project are documented here
 
+## [Unreleased] - 2026-12-03
+
+### Status: end-to-end encrypted (Sender Keys)
+The server now stores only ciphertext for status updates. Design: `StreamMessenger/docs/STATUS_E2EE.md`.
+
+- **New tables** `status_posts` and `status_audience`, in
+  `app/src/main/db/resources/db/migrations/V2__encrypted_status.sql`.
+  - They are MySQL; the old status SQL was PostgreSQL syntax and failed on this database, so publishing never worked.
+  - Flyway is disabled, so **run this file by hand once**.
+- **`StatusHandler` rewritten** for `urn:xmpp:status:0`. Actions:
+  - `publish`: base64 ciphertext plus audience. The audience is narrowed to the poster's `contact_edges`, and the reply lists who was accepted.
+  - `fetch`: only statuses whose audience includes you, not expired, not deleted.
+  - `delete`: owner only; the audience is told.
+  - `viewed`: counts only if you are in the audience.
+  - `views`: owner only.
+  - Limits: payload up to 128 KB of base64, audience up to 5000, status id must be a UUID, 24 h expiry, hourly purge of rows that expired over a day ago.
+  - The old parser lost track of element depth and could read past the end of the stanza. The new one doesn't.
+- **Routing.** `XMPPStreamProcessor` now sends `<iq>` with a `urn:xmpp:status:0` child to the status handler. It was registered as `status-iq` but never reached.
+- **`DatabaseManager`.** New MySQL methods:
+  - `insertEncryptedStatus`, `fetchStatusesFor`, `statusAudienceJids`, `deleteOwnStatus`
+  - `markStatusViewed`, `statusViewers`, `purgeExpiredStatuses`
+  - The old PostgreSQL status methods are left in place but unused.
+
 ## [Unreleased] - 2026-11-28
 
 ### Security

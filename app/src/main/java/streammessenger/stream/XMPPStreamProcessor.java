@@ -393,6 +393,10 @@ public final class XMPPStreamProcessor {
                 else if ("urn:xmpp:carbons:2".equals(iqNs)
                         || "urn:xmpp:device:0".equals(iqNs)) {
                     carbonHandler.handle(element, reader, session);
+                } else if ("urn:xmpp:status:0".equals(iqNs)) {
+                    // Encrypted status (stories). Registered as "status-iq" but was never routed here.
+                    handlers.get("status-iq").handle(element, reader, session);
+                    metrics.stanzaProcessed();
                 } else {
                     StanzaHandler handler = handlers.get(localName);
                     if (handler != null) {

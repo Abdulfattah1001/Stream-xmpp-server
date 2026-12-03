@@ -10,6 +10,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -943,6 +944,21 @@ public final class DatabaseManager {
     // =========================================================================
     // Updates
     // =========================================================================
+    /** Sets last_seen = now for everyone in [userIds] (the online-users heartbeat). */
+    public void touchLastSeen(Collection<String> userIds) {
+        if (userIds.isEmpty()) return;
+        String sql = "UPDATE users SET last_seen = NOW() WHERE user_id IN (" + Jdbc.placeholders(userIds.size()) + ")";
+        try (Connection conn = pool.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            int i = 1;
+            for (String u : userIds) stmt.setString(i++, u);
+            stmt.executeUpdate();
+            conn.commit();
+        } catch (SQLException e) {
+            logger.warning("touchLastSeen error: " + e.getMessage());
+        }
+    }
+
     public void updateLastSeen(String userId) {
         logger.info("Updating last seen for user :"+userId + "...");
         String sql = """
@@ -2879,6 +2895,164 @@ public final class DatabaseManager {
     // =========================================================================
     // Value objects
     // =========================================================================
+
+    // =========================================================================
+    // End-to-end encrypted status (Sender Keys). Tables: status_posts, status_audience
+    // (see db/migrations/V2__encrypted_status.sql). The server stores opaque ciphertext only.
+    // =========================================================================
+
+    /** One encrypted status as delivered to a viewer (or to its owner). */
+    public record EncryptedStatus(String statusId, String ownerJid, String ciphertext,
+                                  long createdAtMs, long expiresAtMs, boolean viewed) {}
+
+    /**
+     * Stores a status and its audience. The audience is first narrowed to people in the
+     * owner's own contacts (contact_edges): the phone decides who may see it, the server
+     * makes sure that is never wider than the owner's contacts.
+     *
+     * @return the accepted audience (user ids), or null if the insert failed
+     *         (including a duplicate status_id).
+     */
+    public List<String> insertEncryptedStatus(String statusId, String ownerUserId, String ciphertext,
+                                              Collection<String> requestedAudience, long ttlMs) {
+        Set<String> contacts = getContactEdges(ownerUserId);
+        List<String> audience = new ArrayList<>();
+        for (String u : requestedAudience) {
+            if (u != null && !u.equals(ownerUserId) && contacts.contains(u) && !audience.contains(u)) audience.add(u);
+        }
+        String insertPost = "INSERT INTO status_posts (status_id, owner_user_id, ciphertext, created_at, expires_at) "
+                + "VALUES (?, ?, ?, NOW(3), NOW(3) + INTERVAL ? SECOND)";
+        String insertViewer = "INSERT INTO status_audience (status_id, viewer_user_id) VALUES (?, ?)";
+        try (Connection conn = pool.getConnection()) {
+            try (PreparedStatement post = conn.prepareStatement(insertPost);
+                 PreparedStatement viewer = conn.prepareStatement(insertViewer)) {
+                post.setString(1, statusId);
+                post.setString(2, ownerUserId);
+                post.setString(3, ciphertext);
+                post.setLong(4, Math.max(60, ttlMs / 1000));
+                post.executeUpdate();
+                for (String u : audience) {
+                    viewer.setString(1, statusId);
+                    viewer.setString(2, u);
+                    viewer.addBatch();
+                }
+                if (!audience.isEmpty()) viewer.executeBatch();
+                conn.commit();
+                return audience;
+            } catch (SQLException e) {
+                conn.rollback();
+                throw e;
+            }
+        } catch (SQLException e) {
+            logger.severe("insertEncryptedStatus error: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /** Live statuses whose audience includes [viewerUserId], oldest first. */
+    public List<EncryptedStatus> fetchStatusesFor(String viewerUserId) {
+        String sql = "SELECT p.status_id, u.jid, p.ciphertext, "
+                + "UNIX_TIMESTAMP(p.created_at) * 1000 AS created_ms, UNIX_TIMESTAMP(p.expires_at) * 1000 AS expires_ms, "
+                + "a.viewed_at IS NOT NULL AS viewed "
+                + "FROM status_audience a "
+                + "JOIN status_posts p ON p.status_id = a.status_id "
+                + "JOIN users u ON u.user_id = p.owner_user_id "
+                + "WHERE a.viewer_user_id = ? AND p.deleted_at IS NULL AND p.expires_at > NOW(3) "
+                + "ORDER BY p.created_at LIMIT 2000";
+        List<EncryptedStatus> out = new ArrayList<>();
+        try (Connection conn = pool.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, viewerUserId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    out.add(new EncryptedStatus(rs.getString(1), rs.getString(2), rs.getString(3),
+                            rs.getLong(4), rs.getLong(5), rs.getBoolean(6)));
+                }
+            }
+            conn.commit();
+        } catch (SQLException e) {
+            logger.severe("fetchStatusesFor error: " + e.getMessage());
+        }
+        return out;
+    }
+
+    /** Jids of a status's audience, for the "new status" / "deleted" notification. */
+    public List<String> statusAudienceJids(String statusId) {
+        String sql = "SELECT u.jid FROM status_audience a JOIN users u ON u.user_id = a.viewer_user_id WHERE a.status_id = ?";
+        List<String> out = new ArrayList<>();
+        try (Connection conn = pool.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, statusId);
+            try (ResultSet rs = stmt.executeQuery()) { while (rs.next()) out.add(rs.getString(1)); }
+            conn.commit();
+        } catch (SQLException e) {
+            logger.severe("statusAudienceJids error: " + e.getMessage());
+        }
+        return out;
+    }
+
+    /** Soft-deletes a status. Only its owner can. */
+    public boolean deleteOwnStatus(String statusId, String ownerUserId) {
+        String sql = "UPDATE status_posts SET deleted_at = NOW(3), ciphertext = '' "
+                + "WHERE status_id = ? AND owner_user_id = ? AND deleted_at IS NULL";
+        try (Connection conn = pool.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, statusId);
+            stmt.setString(2, ownerUserId);
+            int n = stmt.executeUpdate();
+            conn.commit();
+            return n > 0;
+        } catch (SQLException e) {
+            logger.severe("deleteOwnStatus error: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** Records a view. Only counts if the viewer is in that status's audience. */
+    public void markStatusViewed(String statusId, String viewerUserId) {
+        String sql = "UPDATE status_audience SET viewed_at = COALESCE(viewed_at, NOW(3)) WHERE status_id = ? AND viewer_user_id = ?";
+        try (Connection conn = pool.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, statusId);
+            stmt.setString(2, viewerUserId);
+            stmt.executeUpdate();
+            conn.commit();
+        } catch (SQLException e) {
+            logger.severe("markStatusViewed error: " + e.getMessage());
+        }
+    }
+
+    /** Who has viewed one of MY statuses: user id → view time (ms). Empty if not the owner. */
+    public Map<String, Long> statusViewers(String statusId, String ownerUserId) {
+        String sql = "SELECT a.viewer_user_id, UNIX_TIMESTAMP(a.viewed_at) * 1000 FROM status_audience a "
+                + "JOIN status_posts p ON p.status_id = a.status_id "
+                + "WHERE a.status_id = ? AND p.owner_user_id = ? AND a.viewed_at IS NOT NULL ORDER BY a.viewed_at";
+        Map<String, Long> out = new LinkedHashMap<>();
+        try (Connection conn = pool.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, statusId);
+            stmt.setString(2, ownerUserId);
+            try (ResultSet rs = stmt.executeQuery()) { while (rs.next()) out.put(rs.getString(1), rs.getLong(2)); }
+            conn.commit();
+        } catch (SQLException e) {
+            logger.severe("statusViewers error: " + e.getMessage());
+        }
+        return out;
+    }
+
+    /** Removes statuses that expired more than a day ago (ciphertext and audience rows). */
+    public int purgeExpiredStatuses() {
+        String sql = "DELETE FROM status_posts WHERE expires_at < NOW(3) - INTERVAL 1 DAY";
+        try (Connection conn = pool.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            int n = stmt.executeUpdate();
+            conn.commit();
+            return n;
+        } catch (SQLException e) {
+            logger.severe("purgeExpiredStatuses error: " + e.getMessage());
+            return 0;
+        }
+    }
 
     public record StatusRecord(
             String statusId,

@@ -30,10 +30,28 @@ public final class PresenceService {
     private final ScheduledExecutorService sched = Executors.newScheduledThreadPool(2);
     private final ConcurrentHashMap<String, ScheduledFuture<?>> pendingOffline = new ConcurrentHashMap<>();
 
+    /** How often online users' last_seen is refreshed, so a crash leaves it at most this stale. */
+    private static final long HEARTBEAT_MS = 60_000;
+
     public PresenceService(SessionRegistry registry, DatabaseManager db, String domain) {
         this.registry = registry;
         this.db = db;
         this.domain = domain;
+        // last_seen used to be written only when a session closed cleanly. After a crash or kill it
+        // stayed at the user's login time. Refresh it for everyone online, once a minute.
+        sched.scheduleWithFixedDelay(this::heartbeat, HEARTBEAT_MS, HEARTBEAT_MS, MILLISECONDS);
+    }
+
+    private void heartbeat() {
+        try {
+            Set<String> online = new java.util.HashSet<>();
+            for (Session s : registry.getAllSessions()) {
+                if (s.isAuthenticated() && s.getUid() != null) online.add(s.getUid());
+            }
+            if (!online.isEmpty()) db.touchLastSeen(online);
+        } catch (Exception e) {
+            logger.warning("last_seen heartbeat failed: " + e.getMessage());
+        }
     }
 
     private String jid(String uid) { return uid + "@" + domain; }
@@ -62,6 +80,10 @@ public final class PresenceService {
                         ? "<delay xmlns='urn:xmpp:delay' stamp='" + ts.toInstant() + "'/>"
                         : "";
                 s.writeXML("<presence from='" + jid(c) + "' type='unavailable'>" + delayTag + "</presence>");
+            } else {
+                // Offline but last seen is hidden from this user: still say "offline" (no time).
+                // Sending nothing left them showing the last "online" they heard, e.g. from before a server crash.
+                s.writeXML("<presence from='" + jid(c) + "' type='unavailable'/>");
             }
         }
     }

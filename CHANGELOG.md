@@ -15,6 +15,15 @@ No push was being delivered at all. Causes and fixes:
 - **Calls.** The incoming-call push was sent twice; it's now sent once, with a 30 s TTL so a late push doesn't ring after the call is over.
 - The push executor no longer runs pushes on the caller's thread when its queue is full.
 
+### Stage 2: calls
+- **Calls stayed open forever.** A call ended only through an `ended` with a valid state; reject only logged, a missed call was dropped without telling anyone, and a null state threw (`requireNonNull`). Users then got "already in a call". Every call now ends in one place, `finish()`, and a sweep ends calls whose two people have both been offline for two minutes (or that ran over 4 h).
+- **Ring timeout 10 s → 45 s.** When it runs out, the caller gets `reject reason='no-answer'`, the callee's ringing stops (live `retract` + `call_cancel` push), and both get a MISSED summary. An accept after that closes the callee's screen instead of returning nothing.
+- **Reject works.** Accepted as `<sid>` child or attribute; the caller is told (`reason='declined'`). Calling someone already in a call returns `reason='busy'` and logs a missed call for them.
+- **Hang-up before an answer** = caller cancelled (callee stops ringing; MISSED) or callee declined (REJECTED).
+- **Only the two participants can ring/accept/reject/end a call.** A call to someone who blocked you never rings.
+- **Call log summary:** `duration` is now seconds from the answer (was milliseconds from the invite), `started-at` is the answer time, plus a new `status` (COMPLETED | MISSED | REJECTED). Same id `call-<sid>` for both people, so re-delivery doesn't duplicate it.
+- Bad `duration`/`started-at` numbers from clients no longer throw.
+
 ## [Unreleased] - 2026-12-03
 
 ### Status: end-to-end encrypted (Sender Keys)

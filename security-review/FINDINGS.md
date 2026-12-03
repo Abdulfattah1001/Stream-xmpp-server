@@ -7,8 +7,33 @@ authentication, connection, stream-processing, delivery and MUC (`muc` branch) p
 **Date:** 2026-11-28
 
 > This whole `security-review/` folder is self-contained and safe to delete:
-> `rm -rf security-review`. It changes **no** production source. Suggested fixes
-> are in `patches/` as drop-in classes plus `patches/PATCHES.md` (exact diffs).
+> `rm -rf security-review`. The `patches/` folder holds the original drop-in classes
+> and exact diffs for reference.
+
+### Applied status (2026-11-28)
+
+The following were applied to the production source and are in `CHANGELOG.md`:
+
+- **#1 stanza DoS** — applied as `security/hardening/SecureXml.java` (per-stanza Woodstox
+  limits; the cumulative byte-cap from the draft was intentionally **dropped** because
+  XMPP is one long document and a whole-stream cap breaks healthy sessions).
+- **#2 slowloris** — applied the per-IP/global `ConnectionGuard`. The 360 s read-timeout
+  reduction was **deferred** (needs client ping-cadence validation to avoid dropping idle
+  authenticated clients).
+- **#3 central auth gate** — applied on `iq`/`message` + `LastActivityHandler` guards.
+- **#4 real client IP behind proxy** — applied: PROXY protocol v1/v2 parsing
+  (`ProxyProtocolHeader`), trusted-source gating (`CidrMatcher`), `Session.clientIp()`,
+  and `AuthManager` lockout/logging now key on the real client IP. Opt-in via
+  `proxyProtocolEnabled` + `trustedProxyCidrs`. **Note:** `ConnectionGuard`'s per-IP
+  cap still keys on the socket peer, so behind a proxy it is per-proxy, not per-client,
+  until the guard is moved to key on `session.clientIp()` (its global cap is unaffected).
+  This also resolves most of **#8** (lockout can no longer be globally poisoned to loopback).
+- **#5 bind address** — applied.
+- **#9 assertion control flow** — applied.
+
+Deferred by design (need config/behavioral decisions, tracked in `CHANGELOG.md`):
+**#6** dead-code removal, **#7** rate-limiter wiring, per-client keying of
+`ConnectionGuard`, **#10** stack de-duplication.
 
 ---
 

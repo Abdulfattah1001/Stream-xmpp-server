@@ -538,6 +538,25 @@ public class Session {
 
     public Socket getSocket() { return socket; }
 
+    // Real client IP. Behind a TLS-terminating reverse proxy the socket peer is the
+    // proxy (loopback), so the true client address is supplied out-of-band via the
+    // PROXY protocol header and stored here. Null until resolved.
+    private volatile String realRemoteIp;
+
+    public void setRemoteIp(String ip) { this.realRemoteIp = ip; }
+
+    /**
+     * The address to use for rate limiting, lockout, blocklisting and logging:
+     * the PROXY-protocol client IP when known, otherwise the socket peer.
+     */
+    public String clientIp() {
+        String ip = realRemoteIp;
+        if (ip != null && !ip.isBlank()) return ip;
+        return socket != null && socket.getInetAddress() != null
+                ? socket.getInetAddress().getHostAddress()
+                : "unknown";
+    }
+
     public SSLSocket getSSLSocket() { return sslSocket; }
 
     public void setProxyTls(boolean proxyTls) {

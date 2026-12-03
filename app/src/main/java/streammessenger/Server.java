@@ -142,6 +142,10 @@ public class Server {
     private final ReactionHandler reactionHandler;
     private final PhoneEncryption phoneEncryption;
     private final RateLimiter rateLimiter;
+    // Per-IP + global concurrent-connection caps (FINDINGS #2).
+    private final streammessenger.security.hardening.ConnectionGuard connectionGuard;
+    // Source addresses trusted to supply a PROXY protocol header (FINDINGS #4).
+    private final streammessenger.security.hardening.CidrMatcher trustedProxyMatcher;
     private final CarbonManager carbonManager;
     private final DeviceManager deviceManager;
     private final MultiDeviceMessageHandler multiDeviceHandler;
@@ -315,6 +319,12 @@ public class Server {
 
         // Rate limiter singleton
         this.rateLimiter = RateLimiter.getInstance();
+        // Allow at most 50 concurrent connections per source IP; global ceiling tracks
+        // the worker pool so the accept loop sheds load before threads are exhausted.
+        this.connectionGuard = new streammessenger.security.hardening.ConnectionGuard(
+                50, Math.max(config.getMaxPoolSize() * 2, 256));
+        this.trustedProxyMatcher = new streammessenger.security.hardening.CidrMatcher(
+                config.getTrustedProxyCidrs());
 
         // Group messaging
         this.groupManager = new GroupManager(
@@ -388,7 +398,11 @@ public class Server {
         }
 
         try {
-            serverSocket = new ServerSocket(PORT);
+            // Bind to the configured address, not implicitly 0.0.0.0 (FINDINGS #5).
+            // "0.0.0.0" still resolves to the wildcard (all interfaces); a specific
+            // address (e.g. 127.0.0.1 behind a reverse proxy) now binds only there.
+            serverSocket = new ServerSocket(
+                    PORT, 128, java.net.InetAddress.getByName(address));
             serverSocket.setReuseAddress(true);
             running = true;
 
@@ -434,8 +448,21 @@ public class Server {
                 Socket connection = serverSocket.accept();
                 configureSocket(connection);
 
+                // Per-IP / global connection cap (FINDINGS #2). Reserve a slot up front;
+                // the slot is released in ConnectionHandler.cleanup() for accepted
+                // connections, or here if we reject before handing it off.
+                if (!connectionGuard.tryAcquire(connection.getInetAddress())) {
+                    metrics.connectionRejected();
+                    logger.warning("Connection cap reached - rejecting: "
+                            + connection.getInetAddress().getHostAddress());
+                    sendResourceConstraint(connection);
+                    connection.close();
+                    continue;
+                }
+
                 // Enforce connection limit - reject early if saturated
                 if (jobPool.getQueue().remainingCapacity() == 0) {
+                    connectionGuard.release(connection.getInetAddress());
                     metrics.connectionRejected();
                     logger.warning("Job pool saturated - rejecting: "
                             + connection.getInetAddress().getHostAddress());
@@ -445,12 +472,22 @@ public class Server {
                 }
 
                 String sessionId = hexSessionId();
-                jobPool.execute(new ConnectionHandler(
-                        connection, sessionId,
-                        tlsUpgrader, streamProcessor,
-                        registry, metrics,
-                        globalAckScheduler
-                ));
+                try {
+                    jobPool.execute(new ConnectionHandler(
+                            connection, sessionId,
+                            tlsUpgrader, streamProcessor,
+                            registry, metrics,
+                            globalAckScheduler,
+                            connectionGuard,
+                            config.isProxyProtocolEnabled(),
+                            trustedProxyMatcher
+                    ));
+                } catch (RuntimeException rejected) {
+                    // Pool rejected the task (e.g. during shutdown): don't leak the slot.
+                    connectionGuard.release(connection.getInetAddress());
+                    try { connection.close(); } catch (IOException ignored) {}
+                    logger.warning("Connection dispatch rejected: " + rejected.getMessage());
+                }
 
             } catch (IOException e) {
                 if (running) {

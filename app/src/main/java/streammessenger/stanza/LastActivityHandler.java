@@ -21,8 +21,18 @@ public class LastActivityHandler implements StanzaHandler {
     }
     @Override
     public void handle(StartElement element, XMLEventReader reader, Session session) {
-        String toJid = element.getAttributeByName(new QName("to")).getValue();
-        String iqId = element.getAttributeByName(new QName("id")).getValue();
+        // Defensive guards (FINDINGS #3): callable paths must not assume authentication
+        // or well-formed attributes. Missing identity/attributes => ignore, never NPE.
+        if (!session.isAuthenticated() || session.getUid() == null) {
+            return;
+        }
+        var toAttr = element.getAttributeByName(new QName("to"));
+        var idAttr = element.getAttributeByName(new QName("id"));
+        if (toAttr == null || idAttr == null) {
+            return;
+        }
+        String toJid = toAttr.getValue();
+        String iqId = idAttr.getValue();
 
 
         String targetUid =  toJid.contains("@") ? toJid.substring(0, toJid.indexOf('@')) : toJid;

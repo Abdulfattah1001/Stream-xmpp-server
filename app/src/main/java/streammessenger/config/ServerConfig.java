@@ -50,6 +50,11 @@ public final class ServerConfig {
     private final String twilioApiSecret;
     private final String clientEmail;
     private final String privateKey;
+    // When true, connections from a trusted proxy must carry a PROXY protocol header,
+    // from which the real client IP is taken (FINDINGS #4).
+    private final boolean proxyProtocolEnabled;
+    // Comma-separated list of proxy source IPs/CIDRs trusted to send a PROXY header.
+    private final String trustedProxyCidrs;
 
     private ServerConfig(Builder b) {
         this.port = b.port;
@@ -79,6 +84,8 @@ public final class ServerConfig {
         this.twilioApiKey = b.twilioApiKey;
         this.twilioApiSecret = b.twilioApiSecret;
         this.clientEmail = b.clientEmail;  this.privateKey = b.privateKey;
+        this.proxyProtocolEnabled = b.proxyProtocolEnabled;
+        this.trustedProxyCidrs = b.trustedProxyCidrs;
     }
 
     /**
@@ -150,6 +157,10 @@ public final class ServerConfig {
                 .twilioApiSecret(props.getProperty("twilio_secret"))
                 .clientEmail(props.getProperty("client_email"))
                 .privateKey(props.getProperty("private_key"))
+                .proxyProtocolEnabled(Boolean.parseBoolean(
+                        props.getProperty("proxyProtocolEnabled", "false")))
+                .trustedProxyCidrs(props.getProperty("trustedProxyCidrs",
+                        "127.0.0.1/32,::1/128"))
                 .build();
     }
 
@@ -248,6 +259,8 @@ public final class ServerConfig {
     public String getTwilioApiSecret()      { return twilioApiSecret; }
     public String getClientEmail() {return clientEmail; }
     public String getPrivateKey()   { return privateKey; }
+    public boolean isProxyProtocolEnabled() { return proxyProtocolEnabled; }
+    public String getTrustedProxyCidrs() { return trustedProxyCidrs; }
     // -------------------------------------------------------------------------
     // Builder
     // -------------------------------------------------------------------------
@@ -282,6 +295,8 @@ public final class ServerConfig {
         private String twilioApiSecret;
         private String clientEmail;
         private String privateKey;
+        private boolean proxyProtocolEnabled = false;
+        private String trustedProxyCidrs = "127.0.0.1/32,::1/128";
 
         public Builder port(int v) { this.port = v; return this; }
         public Builder botApiPort(int v) { this.botApiPort = v; return this; }
@@ -316,6 +331,8 @@ public final class ServerConfig {
 
         public Builder clientEmail(String v)        { this.clientEmail = v; return this;  }
         public Builder privateKey(String v)         { this.privateKey = v; return this;  }
+        public Builder proxyProtocolEnabled(boolean v) { this.proxyProtocolEnabled = v; return this; }
+        public Builder trustedProxyCidrs(String v)  { if (v != null && !v.isBlank()) this.trustedProxyCidrs = v; return this; }
 
         public ServerConfig build() {
             if (sslContext == null) throw new IllegalStateException("SSLContext is required");

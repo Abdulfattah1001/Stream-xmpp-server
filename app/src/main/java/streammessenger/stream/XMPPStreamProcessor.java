@@ -177,7 +177,11 @@ public final class XMPPStreamProcessor {
      */
     public void onSessionDisconnect(Session session) {
         smHandler.onSessionDisconnect(session);
-        presence.onSessionGone(session.getUid(), Instant.now());
+        // A connection can close before it ever logs in (TLS probe, timeout, bad auth):
+        // it has no JID yet, so there is no user to mark offline.
+        if (session.getJid() != null) {
+            presence.onSessionGone(session.getUid(), Instant.now());
+        }
         delivery.onSessionClosed(session);
     }
 
@@ -358,6 +362,16 @@ public final class XMPPStreamProcessor {
             }
 
             case "iq" -> {
+                // Central authentication gate (FINDINGS #3): do not rely on each
+                // leaf handler remembering to check. Only <auth>, stream-management
+                // and stream open/close are legal before authentication.
+                if (!session.isAuthenticated()) {
+                    logger.warning("Unauthenticated <iq> sessionId=" + session.getSessionId());
+                    session.writeStreamError(NOT_AUTHORIZED, "Authentication required");
+                    consumeElement(reader);
+                    return;
+                }
+
                 session.touchActivity();
                 session.incrementInboundCount();
 
@@ -394,6 +408,14 @@ public final class XMPPStreamProcessor {
 
             // Update "message" case to handle multi-device:
             case "message" -> {
+                // Central authentication gate (FINDINGS #3).
+                if (!session.isAuthenticated()) {
+                    logger.warning("Unauthenticated <message> sessionId=" + session.getSessionId());
+                    session.writeStreamError(NOT_AUTHORIZED, "Authentication required");
+                    consumeElement(reader);
+                    return;
+                }
+
                 session.touchActivity();
                 session.incrementInboundCount();
 

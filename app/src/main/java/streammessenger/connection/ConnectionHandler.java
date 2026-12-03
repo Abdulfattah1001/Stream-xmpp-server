@@ -46,6 +46,9 @@ public final class ConnectionHandler implements Runnable {
     private final SessionRegistry registry;
     private final ServerMetrics metrics;
     private final ScheduledExecutorService scheduler;
+    private final streammessenger.security.hardening.ConnectionGuard connectionGuard;
+    private final boolean proxyProtocolEnabled;
+    private final streammessenger.security.hardening.CidrMatcher trustedProxies;
 
     public ConnectionHandler(
             Socket socket,
@@ -53,7 +56,10 @@ public final class ConnectionHandler implements Runnable {
             TLSUpgrader tlsUpgrader,
             XMPPStreamProcessor streamProcessor,
             SessionRegistry registry,
-            ServerMetrics metrics, ScheduledExecutorService scheduledExecutorService) {
+            ServerMetrics metrics, ScheduledExecutorService scheduledExecutorService,
+            streammessenger.security.hardening.ConnectionGuard connectionGuard,
+            boolean proxyProtocolEnabled,
+            streammessenger.security.hardening.CidrMatcher trustedProxies) {
         this.socket = socket;
         this.sessionId = sessionId;
         this.tlsUpgrader = tlsUpgrader;
@@ -61,6 +67,9 @@ public final class ConnectionHandler implements Runnable {
         this.registry = registry;
         this.metrics = metrics;
         this.scheduler = scheduledExecutorService;
+        this.connectionGuard = connectionGuard;
+        this.proxyProtocolEnabled = proxyProtocolEnabled;
+        this.trustedProxies = trustedProxies;
     }
 
     @Override
@@ -91,12 +100,33 @@ public final class ConnectionHandler implements Runnable {
      * Drives the full connection state machine.
      */
     private void runConnectionLifecycle(Session session) {
-        String remoteAddr = socket.getInetAddress().getHostAddress();
-
-        // Check if the connection comes from local Nginx reverse proxy
-        boolean isProxyTls = "127.0.0.1".equals(remoteAddr) || "0:0:0:0:0:0:0:1".equals(remoteAddr);
+        // A connection is "proxied" (TLS already terminated upstream) when its peer is a
+        // trusted proxy. The trust list defaults to loopback but is configurable, so the
+        // proxy may live on another host (FINDINGS #4).
+        boolean isProxyTls = trustedProxies != null
+                && trustedProxies.matches(socket.getInetAddress());
 
         if (isProxyTls) {
+            // The real client IP is NOT the proxy's. If PROXY protocol is enabled, read
+            // it from the front of the connection (trusted source only) and record it for
+            // rate limiting, lockout, blocklisting and logging. Fail closed on a bad or
+            // missing header, since we required it.
+            if (proxyProtocolEnabled) {
+                try {
+                    ProxyProtocolHeader hdr = ProxyProtocolHeader.read(resolveInputStream(session));
+                    if (hdr.clientIp() != null) {
+                        session.setRemoteIp(hdr.clientIp());
+                    }
+                    logger.info("PROXY header parsed sessionId=" + sessionId
+                            + " clientIp=" + session.clientIp());
+                } catch (Exception e) {
+                    logger.warning("Rejecting proxied connection without valid PROXY header sessionId="
+                            + sessionId + ": " + e.getMessage());
+                    metrics.connectionRejected();
+                    return; // finally{} in run() cleans up
+                }
+            }
+
             // Option A: Nginx already terminated TLS at the edge!
             // Move directly to STARTTLS_NEGOTIATED so SASL features are advertised immediately.
             session.setSessionState(SessionState.STARTTLS_NEGOTIATED);
@@ -170,7 +200,10 @@ public final class ConnectionHandler implements Runnable {
                     e.getClass().getSimpleName().equals("WstxIOException") ||
                     (e.getMessage() != null && e.getMessage().contains("Read timed out"))) {
 
-                logger.info("Socket timeout/IO failure for sessionId=" + sessionId + " (client idle or dropped). Closing gracefully.");
+                logger.info("Socket timeout/IO failure for sessionId=" + sessionId
+                        + " state=" + session.getSessionState()
+                        + " (client idle or dropped). Closing gracefully. cause="
+                        + (cause != null ? cause : e));
                 // Do NOT write a stream error. The network connection is dead or dying.
                 // Just let the finally block clean up the session.
 
@@ -239,8 +272,10 @@ public final class ConnectionHandler implements Runnable {
             // 1. In-band STARTTLS mode: read from the upgraded SSLSocket if present
             SSLSocket ssl = session.getSSLSocket();
             if (ssl != null && !ssl.isClosed()) {
-                //return ssl.getInputStream();
-
+                // Required for direct STARTTLS connections (port 5222, debug builds): after the
+                // upgrade the raw socket only carries encrypted TLS records. Proxied (Nginx)
+                // connections never have an SSLSocket, so they still use the plain socket below.
+                return ssl.getInputStream();
             }
 
             // 2. Proxy TLS mode (Nginx) OR initial plain TCP stream: read from underlying socket
@@ -253,15 +288,14 @@ public final class ConnectionHandler implements Runnable {
         return null;
     }
     /**
-     * Creates an XMLInputFactory with external entity processing disabled.
-     * This prevents XXE (XML External Entity) attacks.
+     * Creates an XMLInputFactory with external entity processing disabled (XXE) AND
+     * per-stanza structural limits (element depth, attribute size/count, child count,
+     * text length) to prevent single-stanza memory-exhaustion DoS.
+     *
+     * @see streammessenger.security.hardening.SecureXml
      */
     private XMLInputFactory buildSecureXMLFactory() {
-        XMLInputFactory factory = XMLInputFactory.newInstance();
-        factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
-        factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
-        factory.setProperty(XMLInputFactory.IS_REPLACING_ENTITY_REFERENCES, false);
-        return factory;
+        return streammessenger.security.hardening.SecureXml.hardenedFactory();
     }
 
     private void closeReader(XMLEventReader reader) {
@@ -275,7 +309,16 @@ public final class ConnectionHandler implements Runnable {
      * Ensures the session is removed from the registry and metrics decremented.
      */
     private void cleanup(Session session) {
-        streamProcessor.onSessionDisconnect(session);
+        if (connectionGuard != null && socket != null) {
+            connectionGuard.release(socket.getInetAddress());
+        }
+        try {
+            streamProcessor.onSessionDisconnect(session);
+        } catch (RuntimeException e) {
+            // Never let disconnect bookkeeping skip the cleanup below (that leaked
+            // sessions and metrics until the reaper swept them).
+            logger.warning("onSessionDisconnect failed sessionId=" + sessionId + ": " + e);
+        }
         registry.remove(session);
 
         if (session.isAuthenticated()) {

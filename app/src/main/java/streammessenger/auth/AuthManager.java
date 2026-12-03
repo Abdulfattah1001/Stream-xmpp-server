@@ -98,7 +98,7 @@ public final class AuthManager {
         }
 
         // 3. Check if this IP is locked out from too many failures [Suspicious users]
-        String clientIp = session.getSocket().getInetAddress().getHostAddress();
+        String clientIp = session.clientIp(); // real client IP (PROXY protocol aware)
         if (isLockedOut(clientIp)) {
             metrics.authFailure();
             throw new AuthenticationException(
@@ -126,7 +126,16 @@ public final class AuthManager {
 
         // 5. Verify credentials
 
-        assert uid.isPresent();
+        // Do not rely on assertions for control flow (disabled in production JVMs).
+        if (uid.isEmpty()) {
+            recordFailure(clientIp);
+            metrics.authFailure();
+            session.setSessionState(SessionState.STARTTLS_NEGOTIATED);
+            throw new AuthenticationException(
+                    "Invalid credentials",
+                    AuthenticationException.Reason.INVALID_CREDENTIALS
+            );
+        }
         Optional<String> contactId = db.getUserContactId(uid.get());
 
         if (contactId.isEmpty()) {
@@ -189,7 +198,7 @@ public final class AuthManager {
         }
 
         // 3. Check if this IP is locked out from too many failures [Suspicious users]
-        String clientIp = session.getSocket().getInetAddress().getHostAddress();
+        String clientIp = session.clientIp(); // real client IP (PROXY protocol aware)
         if (isLockedOut(clientIp)) {
             metrics.authFailure();
             throw new AuthenticationException(

@@ -386,6 +386,8 @@ public final class GroupService implements DeliveryService.ExtraPump {
     }
     public Set<Session> watchersOf(String g) { return watchers.getOrDefault(g, Set.of()); }
     public GroupState stateOf(String g) { return actor(g).state(); }               // may be null while loading
+    /** The group's state, waiting (bounded) for it to load; null if the group doesn't exist or didn't load in time. */
+    public GroupState loadedStateOf(String g) { return actor(g).awaitState(5_000); }
     private void groupTouched(String g) { receipts.markDirty(g); }
 
     private static byte[] randomBytes(int n) { byte[] b = new byte[n]; new SecureRandom().nextBytes(b); return b; }

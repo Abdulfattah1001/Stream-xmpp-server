@@ -104,7 +104,7 @@ public final class GroupHandler implements StanzaHandler {
     // ------- THE JOIN SNAPSHOT -------------------------------------------------------------
     // <iq type='get'><snapshot group='G' after='' /></iq>   (client pages with after=<last user in previous page>)
     private void handleSnapshot(Session s, String id, String g, Tree c) throws SQLException {
-        GroupState st = svc.stateOf(g);
+        GroupState st = svc.loadedStateOf(g);
         if (st == null || !st.members.containsKey(s.getUid())) { logger.info("ERROR REQUESTING FOR SNAPSHOT FORBIDEND "+s.getUid()); iqError(s, id, "forbidden"); return; }
         String after = c.attr("after") == null ? "" : c.attr("after");
         List<GroupRepository.SnapMember> page = repo.snapshotPage(g, after, SNAP_PAGE + 1);
@@ -128,7 +128,7 @@ public final class GroupHandler implements StanzaHandler {
 
     // <link group='G' reset='1'?/>: the group's invite link (admins only). reset revokes every old link first.
     private void handleLink(Session s, String id, String g, Tree c) throws SQLException {
-        GroupState st = g == null ? null : svc.stateOf(g);
+        GroupState st = g == null ? null : svc.loadedStateOf(g);
         if (st == null || !st.isAdmin(s.getUid())) { iqError(s, id, "forbidden"); return; }
         boolean reset = "1".equals(c.attr("reset")) || "true".equals(c.attr("reset"));
         if (reset) repo.revokeLinks(g);
@@ -140,7 +140,7 @@ public final class GroupHandler implements StanzaHandler {
     // <link-preview token='T'/>: what the link opens, for the "Join group?" sheet. Anyone holding the token may ask.
     private void handleLinkPreview(Session s, String id, Tree c) throws SQLException {
         String g = repo.groupOfLink(c.attr("token"));
-        GroupState st = g == null ? null : svc.stateOf(g);
+        GroupState st = g == null ? null : svc.loadedStateOf(g);
         if (st == null) { iqError(s, id, "item-not-found"); return; }
         iqResult(s, id, "<link-preview xmlns='urn:xmpp:group:0' group='" + g + "' name='" + Xml.esc(st.name)
                 + "' description='" + Xml.esc(st.description == null ? "" : st.description)
@@ -150,7 +150,7 @@ public final class GroupHandler implements StanzaHandler {
 
     // 1:1 request "please send me your current sender key for G" (durable, no push)
     private void handleSkdmRequest(Session s, String id, String g, Tree c) throws SQLException {
-        String target = Ids.userId(c.attr("to")); GroupState st = svc.stateOf(g);
+        String target = Ids.userId(c.attr("to")); GroupState st = svc.loadedStateOf(g);
         if (st == null || !st.members.containsKey(s.getUid()) || !st.members.containsKey(target)) { iqError(s, id, "forbidden"); return; }
         String mid = "skdmreq:" + g + ":" + s.getUid() + "." + c.attr("device") + ">" + target + "." + c.attr("to_device");
         String xml = "<message id='" + Xml.esc(mid) + "' from='" + s.getUid() + "' to='" + target + "' type='chat'><skdm-request xmlns='urn:xmpp:e2ee:group:0' group='"

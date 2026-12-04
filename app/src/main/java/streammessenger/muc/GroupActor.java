@@ -26,11 +26,24 @@ final class GroupActor implements Runnable {
     private final BlockingQueue<Cmd> mailbox = new LinkedBlockingQueue<>(20_000);
     private final Map<String, Long> recent = new LinkedHashMap<>(16, .75f, true) {
         protected boolean removeEldestEntry(Map.Entry<String, Long> e) { return size() > 10_000; } };
-    private GroupState state; private long head; private volatile boolean stopped;
+    private volatile GroupState state; private long head; private volatile boolean stopped;
+    /** Opened once the state is loaded (or loading failed): IQ handlers wait on it instead of seeing null. */
+    private final java.util.concurrent.CountDownLatch loaded = new java.util.concurrent.CountDownLatch(1);
 
     GroupActor(String g, GroupService svc, GroupRepository repo, GroupMeta meta) { this.groupId = g; this.svc = svc; this.repo = repo; this.meta = meta; }
 
     GroupState state() { return state; }
+
+    /**
+     * The state, waiting up to {@code ms} for a freshly started actor to load it. Actors are dropped after 10 idle
+     * minutes and a new one loads on its own thread, so state() is null for a moment: link previews then said
+     * "link doesn't work", snapshots and link requests were refused as "forbidden".
+     */
+    GroupState awaitState(long ms) {
+        try { loaded.await(ms, java.util.concurrent.TimeUnit.MILLISECONDS); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        return state;
+    }
 
 
     public boolean isStopped() {
@@ -44,7 +57,9 @@ final class GroupActor implements Runnable {
     @Override public void run() {
         try {
             reload();
+            loaded.countDown();
         } catch (Throwable e) {
+            loaded.countDown();
             log.log(Level.WARNING,"CRITICAL: GroupActor failed to start/reload for group " + groupId, e);
             stopped = true;
             failAll("internal-server-error");

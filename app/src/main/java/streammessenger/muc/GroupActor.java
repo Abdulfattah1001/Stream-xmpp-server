@@ -145,7 +145,7 @@ final class GroupActor implements Runnable {
 
     private Entry buildMsg(Cmd c, long gseq) {
         String xml = "<message type='groupchat' id='" + Xml.esc(c.eventId) + "' from='" + groupId + "/" + c.sender
-                + "' gseq='" + gseq + "' epoch='" + state.epoch + "' pv='" + svc.profileVersion(c.sender) + "'>"
+                + "' gseq='" + gseq + "' epoch='" + state.epoch + "' ts='" + System.currentTimeMillis() + "' pv='" + svc.profileVersion(c.sender) + "'>"
                 + c.body.xml() + "</message>";                                  // c.body = the <encrypted> element, opaque
         return new Entry(gseq, c, c.eventId, c.sender, "msg", state.epoch, xml, null, null, null, true);
     }
@@ -177,7 +177,7 @@ final class GroupActor implements Runnable {
                 state.joinPolicy = c.fields.getOrDefault("join_policy", state.joinPolicy); state.infoVersion++;
                 mut = GroupMutations.settings(groupId, state.sendPolicy, state.editPolicy, state.joinPolicy); type = "settings_changed"; extra = infoXml();
         }
-        String xml = "<message type='groupchat' id='" + Xml.esc(c.eventId) + "' from='" + groupId + "' gseq='" + gseq + "'>"
+        String xml = "<message type='groupchat' id='" + Xml.esc(c.eventId) + "' from='" + groupId + "' gseq='" + gseq + "' ts='" + System.currentTimeMillis() + "'>"
                 + "<group-event xmlns='urn:xmpp:group:0' type='" + type + "' actor='" + c.sender + "' subject='" + Xml.esc(c.subject == null ? "" : c.subject)
                 + "' role='" + Xml.esc(c.role == null ? "" : c.role) + "' info_version='" + state.infoVersion + "' epoch='" + state.epoch
                 + "' sig='" + Xml.esc(c.sig == null ? "" : c.sig) + "' nonce='" + Xml.esc(c.nonce)  + "'>" + extra + "</group-event></message>";

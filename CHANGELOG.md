@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented here
 
+## [Unreleased] - group chat (branch `muc-patches`; revert point: tag `pre-muc-patches-2026-12-04`)
+
+- **Server timestamps on group stanzas.** Group messages and group events now carry `ts` (server time, ms), so clients no longer date them by the phone's clock (late or offline delivery showed the wrong time).
+
 ## [Unreleased] - review fixes (branch `review-fixes`; revert point: tag `pre-review-fixes-2026-12-03`)
 
 ### Stage 1: push notifications

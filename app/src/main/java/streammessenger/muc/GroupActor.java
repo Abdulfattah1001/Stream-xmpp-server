@@ -117,6 +117,11 @@ final class GroupActor implements Runnable {
     }
 
     private String validate(Cmd c) {
+        if (c.type == Cmd.Type.SYS && "join".equals(c.sysType)) {             // invite link (checked by the handler)
+            c.subject = c.sender; c.role = "member";
+            if (state.members.containsKey(c.sender)) return "conflict";
+            return state.memberCount >= MAX_MEMBERS ? "resource-constraint" : null;
+        }
         Member m = state.members.get(c.sender);
         if (m == null) return "forbidden";
         if (c.type == Cmd.Type.MSG) {
@@ -127,7 +132,7 @@ final class GroupActor implements Runnable {
         boolean admin = m.role() == Role.ADMIN;
         log.info("VALIDATING");
         switch (c.sysType) {
-            case "add":      if (!admin) return "forbidden";
+            case "add":      if (!admin && !"all".equals(state.joinPolicy)) return "forbidden";   // "Add other members" permission
                              if (state.members.containsKey(c.subject)) return "conflict";
                              return state.memberCount >= MAX_MEMBERS ? "resource-constraint" : null;
             case "remove":   if (!state.members.containsKey(c.subject)) return "item-not-found";
@@ -154,8 +159,8 @@ final class GroupActor implements Runnable {
 
         GroupMutations.Mutation mut; String type; String extra = "";
         switch (c.sysType) {
-            case "add": {
-                Role r = "admin".equals(c.role) ? Role.ADMIN : Role.MEMBER;
+            case "add": case "join": {
+                Role r = "add".equals(c.sysType) && "admin".equals(c.role) ? Role.ADMIN : Role.MEMBER;
                 state.members.put(c.subject, new Member(c.subject, r, gseq, 0)); state.memberCount++;
                 mut = GroupMutations.add(groupId, c.subject, r, gseq); type = "member_added";
                 state.infoVersion++; extra = infoXml(); break; }                // bootstrap info rides in the event

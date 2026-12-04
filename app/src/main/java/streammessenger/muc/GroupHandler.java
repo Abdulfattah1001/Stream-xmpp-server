@@ -85,6 +85,12 @@ public final class GroupHandler implements StanzaHandler {
                     if (Set.of("add", "remove", "role").contains(c.name) && subject == null) { iqError(s, id, "bad-request"); return; }
                     if (c.name.equals("add") && !db.allUsersExist(List.of(subject))) { iqError(s, id, "item-not-found"); return; }
                     svc.submitSys(s, id, g, c.name, c); }
+                case "join"         -> {                                        // with an invite link: a signed self-add
+                    String linked = repo.groupOfLink(c.attr("token"));
+                    if (g == null || !g.equals(linked)) { iqError(s, id, "item-not-found"); return; }
+                    svc.submitSys(s, id, g, "join", c); }
+                case "link"         -> handleLink(s, id, g, c);
+                case "link-preview" -> handleLinkPreview(s, id, c);
                 case "skdm-batch"   -> svc.submitSkdm(s, id, g, c);
                 case "skdm-request" -> handleSkdmRequest(s, id, g, c);
                 case "snapshot"     -> handleSnapshot(s, id, g, c);
@@ -118,6 +124,28 @@ public final class GroupHandler implements StanzaHandler {
         }
         sb.append("</snapshot>");
         iqResult(s, id, sb.toString());
+    }
+
+    // <link group='G' reset='1'?/>: the group's invite link (admins only). reset revokes every old link first.
+    private void handleLink(Session s, String id, String g, Tree c) throws SQLException {
+        GroupState st = g == null ? null : svc.stateOf(g);
+        if (st == null || !st.isAdmin(s.getUid())) { iqError(s, id, "forbidden"); return; }
+        boolean reset = "1".equals(c.attr("reset")) || "true".equals(c.attr("reset"));
+        if (reset) repo.revokeLinks(g);
+        String token = reset ? null : repo.activeLink(g);
+        if (token == null) token = repo.createLink(g, s.getUid());
+        iqResult(s, id, "<link xmlns='urn:xmpp:group:0' group='" + g + "' token='" + Xml.esc(token) + "'/>");
+    }
+
+    // <link-preview token='T'/>: what the link opens, for the "Join group?" sheet. Anyone holding the token may ask.
+    private void handleLinkPreview(Session s, String id, Tree c) throws SQLException {
+        String g = repo.groupOfLink(c.attr("token"));
+        GroupState st = g == null ? null : svc.stateOf(g);
+        if (st == null) { iqError(s, id, "item-not-found"); return; }
+        iqResult(s, id, "<link-preview xmlns='urn:xmpp:group:0' group='" + g + "' name='" + Xml.esc(st.name)
+                + "' description='" + Xml.esc(st.description == null ? "" : st.description)
+                + "' avatar='" + Xml.esc(st.avatarRef == null ? "" : st.avatarRef) + "' count='" + st.memberCount
+                + "' member='" + st.members.containsKey(s.getUid()) + "'/>");
     }
 
     // 1:1 request "please send me your current sender key for G" (durable, no push)

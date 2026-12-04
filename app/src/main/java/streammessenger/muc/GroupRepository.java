@@ -23,7 +23,56 @@ public final class GroupRepository {
     public record SnapMember(String userId, String role, long joinedGseq, long profileVersion) {}
     public record CursorRow(String groupId, String userId, long acked, long read) {}
     private final ConnectionPool pool;
-    public GroupRepository(ConnectionPool p) { this.pool = p; }
+    public GroupRepository(ConnectionPool p) { this.pool = p; ensureLinkTable(); }
+
+    // ------------------------------------------------------------------ invite links
+    // The old system's links (group_invite_links) belong to the old `groups` tables, so they never worked for these
+    // groups: an admin here isn't one there, and joining by link never made you a member here.
+
+    private void ensureLinkTable() {
+        try (Connection c = pool.getConnection(); var st = c.createStatement()) {
+            st.execute("CREATE TABLE IF NOT EXISTS group_link (token VARCHAR(64) NOT NULL PRIMARY KEY, group_id VARCHAR(64) NOT NULL, "
+                    + "created_by VARCHAR(64) NOT NULL, created_at BIGINT NOT NULL, revoked_at BIGINT NULL, KEY idx_group_link_group (group_id))");
+        } catch (SQLException e) { logger.warning("group_link table not created: " + e.getMessage()); }
+    }
+
+    /** The group's current link token, or null. */
+    public String activeLink(String g) throws SQLException {
+        try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(
+                "SELECT token FROM group_link WHERE group_id=? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1")) {
+            ps.setString(1, g);
+            try (ResultSet rs = ps.executeQuery()) { return rs.next() ? rs.getString(1) : null; }
+        }
+    }
+
+    public String createLink(String g, String by) throws SQLException {
+        byte[] b = new byte[16]; new java.security.SecureRandom().nextBytes(b);
+        String token = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(b);
+        try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(
+                "INSERT INTO group_link(token,group_id,created_by,created_at) VALUES(?,?,?,?)")) {
+            ps.setString(1, token); ps.setString(2, g); ps.setString(3, by); ps.setLong(4, System.currentTimeMillis());
+            ps.executeUpdate();
+        }
+        return token;
+    }
+
+    /** Every link of the group stops working. */
+    public void revokeLinks(String g) throws SQLException {
+        try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(
+                "UPDATE group_link SET revoked_at=? WHERE group_id=? AND revoked_at IS NULL")) {
+            ps.setLong(1, System.currentTimeMillis()); ps.setString(2, g); ps.executeUpdate();
+        }
+    }
+
+    /** The group a live link token opens, or null (unknown or revoked). */
+    public String groupOfLink(String token) throws SQLException {
+        if (token == null || token.isEmpty() || token.length() > 64) return null;
+        try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(
+                "SELECT group_id FROM group_link WHERE token=? AND revoked_at IS NULL")) {
+            ps.setString(1, token);
+            try (ResultSet rs = ps.executeQuery()) { return rs.next() ? rs.getString(1) : null; }
+        }
+    }
 
     public GroupState loadState(String g) throws SQLException {
         try (Connection c = pool.getConnection()) {

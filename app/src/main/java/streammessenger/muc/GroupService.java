@@ -153,7 +153,7 @@ public final class GroupService implements DeliveryService.ExtraPump {
                                                   else GroupHandler.iqError(s, iqId, r.error()); });
 
         Cmd c = new Cmd(Cmd.Type.SYS, s, "sys:" + g + ":" + sysType + ":" + nonce, "1".equals(cmd.attr("r")), r ->
-        { if (r.ok()) GroupHandler.iqResult(s, iqId, "<seq xmlns='urn:xmpp:group:0' gseq='" + r.gseq() + "' epoch='" + r.epoch() + "'/>");
+        { if (r.ok()) GroupHandler.iqResult(s, iqId, "<seq xmlns='urn:xmpp:group:0' group='" + g + "' gseq='" + r.gseq() + "' epoch='" + r.epoch() + "'/>");
         else GroupHandler.iqError(s, iqId, r.error()); });
         c.sysType = sysType; c.subject = Ids.userId(cmd.attr("user")); c.role = cmd.attr("role");
         c.sig = cmd.attr("sig");c.fields = cmd.attrs; c.nonce = nonce;
@@ -255,7 +255,7 @@ public final class GroupService implements DeliveryService.ExtraPump {
 
     private void onMembership(String g, Entry e) {
         switch (e.sysType()) {
-            case "add" -> {
+            case "add", "join" -> {
                 bindUser(g, e.subject(), e.gseq() - 1, e.gseq());
                 groupsCache.invalidate(e.subject());
             }

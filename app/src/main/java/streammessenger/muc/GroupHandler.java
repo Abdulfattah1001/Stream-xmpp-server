@@ -2,6 +2,7 @@ package streammessenger.muc;
 
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Set;
 import java.util.logging.Logger;
 
 import javax.xml.stream.XMLEventReader;
@@ -79,7 +80,10 @@ public final class GroupHandler implements StanzaHandler {
                 case "add", "remove", "leave", "role", "info", "settings" -> {
                     if (g == null) { iqError(s, id, "bad-request"); return; }
                     // TODO: Validate the actor against the DB, never trust the authorization of the client lib
-                    //TODO:  if (c.name.equals("add") && !db.user(Ids.userId(c.attr("user")))) { iqError(s, id, "item-not-found"); return; }
+                    // add/remove/role need a subject; an added user must exist (any id was accepted and became a "member")
+                    String subject = Ids.userId(c.attr("user"));
+                    if (Set.of("add", "remove", "role").contains(c.name) && subject == null) { iqError(s, id, "bad-request"); return; }
+                    if (c.name.equals("add") && !db.allUsersExist(List.of(subject))) { iqError(s, id, "item-not-found"); return; }
                     svc.submitSys(s, id, g, c.name, c); }
                 case "skdm-batch"   -> svc.submitSkdm(s, id, g, c);
                 case "skdm-request" -> handleSkdmRequest(s, id, g, c);

@@ -184,6 +184,13 @@ final class GroupActor implements Runnable {
         return new Entry(gseq, c, c.eventId, c.sender, "system", state.epoch, xml, mut, c.sysType, c.subject, false);
     }
 
+    private static String digest(String payload) {
+        try {
+            byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(payload.trim().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(h, 0, 6);
+        } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+    }
+
     private String infoXml() {
         return "<info name='" + Xml.esc(state.name) + "' description='" + Xml.esc(state.description == null ? "" : state.description)
              + "' avatar='" + Xml.esc(state.avatarRef == null ? "" : state.avatarRef) + "' send_policy='" + state.sendPolicy
@@ -200,7 +207,11 @@ final class GroupActor implements Runnable {
             String to = Ids.userId(it.attr("to"));
             log.log(Level.INFO,"HANDLING ... to " + to);
             if (!state.members.containsKey(to))           { c.reply.accept(Cmd.Result.err("forbidden")); return; }   // never SKDM a non-member
-            String id = "skdm:" + groupId + ":" + c.epoch + ":" + c.sender + "." + c.device + ">" + to + "." + it.attr("device");
+            // The digest makes a NEW key in the same epoch (periodic rotation, reinstall, re-key) a new queue row:
+            // the queue keeps the old payload on a duplicate id, so the recipient would never get the new key.
+            // The same key re-sent (client retry) still dedupes.
+            String id = "skdm:" + groupId + ":" + c.epoch + ":" + c.sender + "." + c.device + ">" + to + "." + it.attr("device")
+                    + ":" + digest(it.text.toString());
             String xml = "<message id='" + Xml.esc(id) + "' from='" + c.sender + "' to='" + to + "' type='chat'>"
                     + "<skdm xmlns='urn:xmpp:e2ee:group:0' group='" + groupId + "' epoch='" + c.epoch + "' from_device='" + Xml.esc(c.device)
                     + "' to_device='" + Xml.esc(it.attr("device")) + "' ptype='" + Xml.esc(it.attr("ptype")) + "'>"

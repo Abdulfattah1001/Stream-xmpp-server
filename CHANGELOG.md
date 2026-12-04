@@ -5,6 +5,7 @@ All notable changes to this project are documented here
 ## [Unreleased] - group chat (branch `muc-patches`; revert point: tag `pre-muc-patches-2026-12-04`)
 
 - **Server timestamps on group stanzas.** Group messages and group events now carry `ts` (server time, ms), so clients no longer date them by the phone's clock (late or offline delivery showed the wrong time).
+- **A new sender key in the same epoch was swallowed.** SKDM queue rows were keyed `skdm:g:epoch:from>to`, and the queue keeps the old payload on a duplicate id, so a re-key without an epoch change (periodic rotation, reinstall, re-key after a failed send) never reached a recipient who was still offline. The id now ends with a 12-hex SHA-256 digest of the payload; the same key re-sent still dedupes. Ids are now about 60 characters: check that `message_queue.message_id` is at least VARCHAR(80).
 
 ## [Unreleased] - review fixes (branch `review-fixes`; revert point: tag `pre-review-fixes-2026-12-03`)
 

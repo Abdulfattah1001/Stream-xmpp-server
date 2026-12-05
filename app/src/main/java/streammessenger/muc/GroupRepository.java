@@ -41,7 +41,7 @@ public final class GroupRepository {
         try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(
                 "SELECT token FROM group_link WHERE group_id=? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1")) {
             ps.setString(1, g);
-            try (ResultSet rs = ps.executeQuery()) { return rs.next() ? rs.getString(1) : null; }
+            try (ResultSet rs = ps.executeQuery()) { String t = rs.next() ? rs.getString(1) : null; c.commit(); return t; }
         }
     }
 
@@ -52,6 +52,7 @@ public final class GroupRepository {
                 "INSERT INTO group_link(token,group_id,created_by,created_at) VALUES(?,?,?,?)")) {
             ps.setString(1, token); ps.setString(2, g); ps.setString(3, by); ps.setLong(4, System.currentTimeMillis());
             ps.executeUpdate();
+            c.commit();          // the pool's connections don't autocommit: without this every link was rolled back
         }
         return token;
     }
@@ -61,6 +62,7 @@ public final class GroupRepository {
         try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(
                 "UPDATE group_link SET revoked_at=? WHERE group_id=? AND revoked_at IS NULL")) {
             ps.setLong(1, System.currentTimeMillis()); ps.setString(2, g); ps.executeUpdate();
+            c.commit();
         }
     }
 
@@ -70,7 +72,7 @@ public final class GroupRepository {
         try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(
                 "SELECT group_id FROM group_link WHERE token=? AND revoked_at IS NULL")) {
             ps.setString(1, token);
-            try (ResultSet rs = ps.executeQuery()) { return rs.next() ? rs.getString(1) : null; }
+            try (ResultSet rs = ps.executeQuery()) { String g = rs.next() ? rs.getString(1) : null; c.commit(); return g; }
         }
     }
 

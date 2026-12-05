@@ -16,7 +16,39 @@ public final class MessageQueueRepository {
     public record QueuedItem(long seq, String messageId, String kind, String payload) {}
 
     private final ConnectionPool pool;
-    public MessageQueueRepository(ConnectionPool pool) { this.pool = pool; }
+    public MessageQueueRepository(ConnectionPool pool) { this.pool = pool; ensureKindColumn(); }
+
+    private static final java.util.logging.Logger LOG = java.util.logging.Logger.getLogger(MessageQueueRepository.class.getName());
+
+    /**
+     * message_queue.kind was created as a short/ENUM column on the live database, so kinds added later ("reaction")
+     * failed with "Data truncated for column 'kind'": every reaction was refused and resent forever. Widen it to
+     * VARCHAR(32) once (values and default are kept).
+     */
+    private void ensureKindColumn() {
+        try (Connection c = pool.getConnection()) {
+            String type = null, def = null; boolean nullable = false;
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT COLUMN_TYPE, COLUMN_DEFAULT, IS_NULLABLE FROM information_schema.COLUMNS "
+                  + "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'message_queue' AND COLUMN_NAME = 'kind'");
+                 ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) { type = rs.getString(1); def = rs.getString(2); nullable = "YES".equals(rs.getString(3)); }
+            }
+            c.commit();
+            if (type == null) return;                                       // no table yet: whoever creates it decides
+            String t = type.toLowerCase();
+            boolean narrow = t.startsWith("enum") || (t.matches("(var)?char\\((\\d+)\\)")
+                    && Integer.parseInt(t.replaceAll("\\D", "")) < 16);
+            if (!narrow) return;
+            String sql = "ALTER TABLE message_queue MODIFY kind VARCHAR(32) " + (nullable ? "NULL" : "NOT NULL")
+                    + (def != null ? " DEFAULT '" + def.replace("'", "''") + "'" : "");
+            try (Statement st = c.createStatement()) { st.execute(sql); }
+            c.commit();
+            LOG.info("message_queue.kind widened from " + type + " to VARCHAR(32)");
+        } catch (SQLException e) {
+            LOG.warning("message_queue.kind not checked/widened: " + e.getMessage());
+        }
+    }
 
     /** Idempotent: same (to, id, kind) returns the existing seq. */
     public long enqueue(String to, String from, String messageId, String kind,

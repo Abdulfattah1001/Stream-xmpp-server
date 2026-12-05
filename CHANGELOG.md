@@ -4,6 +4,7 @@ All notable changes to this project are documented here
 
 ## [Unreleased] - group chat (branch `muc-patches`; revert point: tag `pre-muc-patches-2026-12-04`)
 
+- **Fix: reactions were never delivered.** The live database's `message_queue.kind` column (created outside `init.sql`) is an ENUM/short column that doesn't allow `reaction`, so every reaction failed with "Data truncated for column 'kind'" and the client resent it forever. `MessageQueueRepository` widens the column to `VARCHAR(32)` at startup when it's an ENUM or shorter than 16 (values and default kept).
 - **Group creation is signed end to end:** the `created` event now carries the client's `nonce` (it had none, so its signature could never be checked).
 - **Fix: invite links never worked.** The pool's connections don't autocommit, and `createLink` / `revokeLinks` never committed, so every new token was rolled back: the app showed a link the server didn't know ("This invite link doesn't work any more"). Link writes and lookups now commit.
 - **Group requests no longer fail on an idle group:** group actors are dropped after 10 idle minutes and a new one loads its state on its own thread, so `stateOf` returned null for a moment. `link-preview` then answered item-not-found ("This invite link doesn't work any more" for nearly every shared link), and `snapshot`, `link` and `skdm-request` answered forbidden (a newly added member's roster fetch could fail). The IQ handlers now wait up to 5 s for the state (`GroupService.loadedStateOf`); the actor's state is volatile.

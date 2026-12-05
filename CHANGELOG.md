@@ -4,6 +4,7 @@ All notable changes to this project are documented here
 
 ## [Unreleased] - group chat (branch `muc-patches`; revert point: tag `pre-muc-patches-2026-12-04`)
 
+- **Group creation is signed end to end:** the `created` event now carries the client's `nonce` (it had none, so its signature could never be checked).
 - **Fix: invite links never worked.** The pool's connections don't autocommit, and `createLink` / `revokeLinks` never committed, so every new token was rolled back: the app showed a link the server didn't know ("This invite link doesn't work any more"). Link writes and lookups now commit.
 - **Group requests no longer fail on an idle group:** group actors are dropped after 10 idle minutes and a new one loads its state on its own thread, so `stateOf` returned null for a moment. `link-preview` then answered item-not-found ("This invite link doesn't work any more" for nearly every shared link), and `snapshot`, `link` and `skdm-request` answered forbidden (a newly added member's roster fetch could fail). The IQ handlers now wait up to 5 s for the state (`GroupService.loadedStateOf`); the actor's state is volatile.
 - **Server timestamps on group stanzas.** Group messages and group events now carry `ts` (server time, ms), so clients no longer date them by the phone's clock (late or offline delivery showed the wrong time).

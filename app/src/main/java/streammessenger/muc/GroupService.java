@@ -185,7 +185,8 @@ public final class GroupService implements DeliveryService.ExtraPump {
         for (String m : members) roster.append("<m u='").append(m).append("' r='member'/>");
         roster.append("</members>");
         String xml = "<message type='groupchat' id='" + eventId + "' from='" + g + "' gseq='1'><group-event xmlns='urn:xmpp:group:0' type='created' actor='"
-                + s.getUid() + "' subject='' role='' info_version='1' epoch='1' sig='" + Xml.esc(cmd.attr("sig") == null ? "" : cmd.attr("sig")) + "'>"
+                + s.getUid() + "' subject='' role='' info_version='1' epoch='1' sig='" + Xml.esc(cmd.attr("sig") == null ? "" : cmd.attr("sig"))
+                + "' nonce='" + Xml.esc(cmd.attr("nonce") == null ? "" : cmd.attr("nonce")) + "'>"
                 + "<info name='" + Xml.esc(name) + "' description='' avatar='' send_policy='all' edit_policy='admins' join_policy='invite' count='" + (members.size() + 1) + "'/>"
                 + roster + "</group-event></message>";                      // full roster inside the event: creator & members need no snapshot
         try { repo.createGroup(g, name, s.getUid(), members, eventId, xml); }

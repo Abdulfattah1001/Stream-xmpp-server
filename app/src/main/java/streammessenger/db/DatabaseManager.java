@@ -804,9 +804,66 @@ public final class DatabaseManager {
             }
 
         } catch (SQLException e) {
+            // Not null: that means "no such login", and the app signs its user out on it
             logger.severe("getSessionToken error: " + e.getMessage());
-            return null;
+            throw new IllegalStateException("login could not be checked", e);
         }
+    }
+
+    /** The Signal device the login belongs to. 1 when the web API hasn't added devices.slot yet. */
+    public int slotOfLogin(String tokenHash) {
+        // Two lookups, not a JOIN: the live tables may have different collations, and the JOIN would then fail for everyone
+        try (Connection conn = pool.getConnection();
+             PreparedStatement login = conn.prepareStatement("SELECT user_id, device_id FROM sessions WHERE token_hash = ? LIMIT 1");
+             PreparedStatement device = conn.prepareStatement("SELECT slot FROM devices WHERE user_id = ? AND device_id = ? LIMIT 1")) {
+            login.setString(1, tokenHash);
+            int slot = 1;
+            try (ResultSet rs = login.executeQuery()) {
+                if (rs.next()) {
+                    device.setString(1, rs.getString(1));
+                    device.setString(2, rs.getString(2));
+                    try (ResultSet d = device.executeQuery()) { if (d.next()) slot = d.getInt(1); }
+                }
+            }
+            conn.commit();
+            return slot;
+        } catch (SQLException e) {
+            if (e.getErrorCode() == 1054) return 1;           // unknown column: linked devices aren't set up
+            // Guessing 1 would hand a linked device the main phone's messages
+            throw new IllegalStateException("device could not be looked up", e);
+        }
+    }
+
+    /** The user's linked devices (slots other than 1). Empty when there are none or linking isn't set up. */
+    public Set<Integer> linkedSlots(String userId) throws SQLException {
+        try (Connection conn = pool.getConnection(); PreparedStatement ps = conn.prepareStatement(
+                "SELECT slot FROM devices WHERE user_id = ? AND slot <> 1")) {
+            ps.setString(1, userId);
+            Set<Integer> out = new HashSet<>();
+            try (ResultSet rs = ps.executeQuery()) { while (rs.next()) out.add(rs.getInt(1)); }
+            conn.commit();
+            return out;
+        } catch (SQLException e) {
+            if (e.getErrorCode() == 1054) return Set.of();
+            throw e;
+        }
+    }
+
+    /** Which of these logins are still valid. */
+    public Set<String> activeLogins(Collection<String> tokenHashes) throws SQLException {
+        Set<String> out = new HashSet<>();
+        List<String> all = new ArrayList<>(tokenHashes);
+        for (int i = 0; i < all.size(); i += 500) {
+            List<String> part = all.subList(i, Math.min(i + 500, all.size()));
+            try (Connection conn = pool.getConnection(); PreparedStatement ps = conn.prepareStatement(
+                    "SELECT token_hash FROM sessions WHERE revoked_at IS NULL AND token_hash IN ("
+                  + Jdbc.placeholders(part.size()) + ")")) {
+                for (int j = 0; j < part.size(); j++) ps.setString(j + 1, part.get(j));
+                try (ResultSet rs = ps.executeQuery()) { while (rs.next()) out.add(rs.getString(1)); }
+                conn.commit();
+            }
+        }
+        return out;
     }
 
     /**
@@ -2755,7 +2812,7 @@ public final class DatabaseManager {
                 SELECT dv.push_token, dv.platform, dv.device_label,
                        COALESCE(dv.push_token_updated_at, dv.last_seen_at, dv.created_at) AS ts
                 FROM devices dv
-                WHERE dv.user_id = ? AND dv.push_token IS NOT NULL AND dv.push_token <> ''
+                WHERE dv.user_id = ? AND dv.kind = 'primary' AND dv.push_token IS NOT NULL AND dv.push_token <> ''
                 UNION ALL
                 SELECT st.push_token, COALESCE(st.platform, 'android'), st.device_label, st.last_used_at AS ts
                 FROM session_tokens st

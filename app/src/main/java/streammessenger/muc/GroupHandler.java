@@ -152,10 +152,12 @@ public final class GroupHandler implements StanzaHandler {
     private void handleSkdmRequest(Session s, String id, String g, Tree c) throws SQLException {
         String target = Ids.userId(c.attr("to")); GroupState st = svc.loadedStateOf(g);
         if (st == null || !st.members.containsKey(s.getUid()) || !st.members.containsKey(target)) { iqError(s, id, "forbidden"); return; }
-        String mid = "skdmreq:" + g + ":" + s.getUid() + "." + c.attr("device") + ">" + target + "." + c.attr("to_device");
+        int toSlot = 1;
+        try { if (c.attr("to_device") != null) toSlot = Integer.parseInt(c.attr("to_device")); } catch (NumberFormatException ignored) {}
+        String mid = "skdmreq:" + g + ":" + s.getUid() + "." + s.getSlot() + ">" + target + "." + c.attr("to_device");
         String xml = "<message id='" + Xml.esc(mid) + "' from='" + s.getUid() + "' to='" + target + "' type='chat'><skdm-request xmlns='urn:xmpp:e2ee:group:0' group='"
-                + g + "' from_device='" + Xml.esc(c.attr("device")) + "' to_device='" + Xml.esc(c.attr("to_device")) + "'/></message>";
-        delivery.enqueue(target, s.getUid(), mid, "skdm", xml) ;
+                + g + "' from_device='" + s.getSlot() + "' to_device='" + Xml.esc(c.attr("to_device")) + "'/></message>";
+        delivery.enqueueTo(target, toSlot, s.getUid(), mid, "skdm", xml);
         iqResult(s, id, "");
     }
 

@@ -50,6 +50,11 @@ public final class AuthHandler implements StanzaHandler {
             // open a new stream
             session.writeXML("<success xmlns='" + SASL_NS + "'/>");
 
+        } catch (IllegalStateException e) {
+            // The database couldn't be asked. Any <failure/> makes the app sign its user out, so just hang up: it retries.
+            logger.severe("Login not checked, closing: " + e.getMessage());
+            session.closeQuietly();
+
         } catch (AuthenticationException e) {
             logger.warning("Auth failed uid=" + session.getSessionId()
                     + " reason=" + e.getReason() + ": " + e.getMessage());

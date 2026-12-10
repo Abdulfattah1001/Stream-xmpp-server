@@ -252,6 +252,7 @@ public class Server {
         this.messageQueueRepository = new MessageQueueRepository(connectionPool);
         this.deliveryService = new DeliveryService(messageQueueRepository, registry, offlineNotifier);
         this.deliveryService.setOnArmed(offlineNotifier::onUserConnected);
+        this.deliveryService.setLinkedDevices(db::linkedSlots);
 
         try{
             this.authController = new AuthController(3004, this.db, firebaseTokenVerifier, sessionTokenService);
@@ -427,6 +428,7 @@ public class Server {
     /** Backward-compatible static method. */
     public static void startSessionReaper() {
         getInstance().sessionReaper.start();
+        new streammessenger.session.RevokedLoginSweeper(getInstance().registry, getInstance().db).start();
     }
 
     public DatabaseManager getDB() { return db; }

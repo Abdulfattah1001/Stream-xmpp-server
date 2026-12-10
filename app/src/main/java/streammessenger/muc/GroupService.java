@@ -168,7 +168,7 @@ public final class GroupService implements DeliveryService.ExtraPump {
         Cmd c = new Cmd(Cmd.Type.SKDM, s, iqId, false, r -> { if (r.ok()) GroupHandler.iqResult(s, iqId, "");
                                                                else GroupHandler.iqError(s, iqId, r.error()); });
         try { c.epoch = Integer.parseInt(batch.attr("epoch")); } catch (RuntimeException e) { log.info("BAD_REQUEST"); GroupHandler.iqError(s, iqId, "bad-request"); return; }
-        c.device = (batch.attr("device") == null || batch.attr("device").isBlank()) ? "1" : batch.attr("device"); // PATCH
+        c.device = String.valueOf(s.getSlot());
         c.items = batch.kids;
         actor(g).submit(c);
     }
@@ -301,9 +301,12 @@ public final class GroupService implements DeliveryService.ExtraPump {
         try {
             log.info("SESSION ACTIVE FOR "+s.getUid());
             String u = s.getUid();
+            // A linked device catches up on its own; until it has read something it starts where the main phone is
+            String key = GroupCursors.key(u, s.getSlot());
+            Map<String, Long> own = s.getSlot() == 1 ? Map.of() : repo.deviceCursors(key);
             for (GroupRepository.Membership m : repo.membershipsOf(u)) {
                 GroupMeta mt = meta(m.groupId()); mt.head.accumulateAndGet(m.head(), Math::max); mt.floor = m.floor();
-                long cur = Math.max(Math.max(cursors.acked(m.groupId(), u, m.ackedGseq()), m.joinedGseq() - 1),
+                long cur = Math.max(Math.max(cursors.acked(m.groupId(), key, own.getOrDefault(m.groupId(), m.ackedGseq())), m.joinedGseq() - 1),
                                     s.resumedGroupFloor().getOrDefault(m.groupId(), 0L));
                 s.putGroupStateIfAbsent(m.groupId(), new SessionGroupState(cur, m.joinedGseq()));
                 watchers.computeIfAbsent(m.groupId(), k -> ConcurrentHashMap.newKeySet()).add(s);
@@ -318,8 +321,8 @@ public final class GroupService implements DeliveryService.ExtraPump {
         cursors.flushUser(s.getUid());
     }
 
-    public void onAcked(String userId, Map<String, Long> groupMax) {
-        groupMax.forEach((g, m) -> cursors.advance(g, userId, m));
+    public void onAcked(String userId, int slot, Map<String, Long> groupMax) {
+        groupMax.forEach((g, m) -> cursors.advance(g, GroupCursors.key(userId, slot), m));
     }
 
     // ------------------------------------------------------------------ catch-up pump

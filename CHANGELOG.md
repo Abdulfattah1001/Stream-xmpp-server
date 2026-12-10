@@ -4,6 +4,9 @@ All notable changes to this project are documented here
 
 ## [Unreleased] - group chat (branch `muc-patches`; revert point: tag `pre-muc-patches-2026-12-04`)
 
+- **A phone that's been logged out is disconnected within 5 seconds** (`RevokedLoginSweeper`), so an account is only in use on one main phone. It can't come back through stream resume either: resume skipped sign-in and only needed the stream id, so it now re-checks the login.
+- **Fix: a database error during login signed the user out of the app** (it looked like a wrong password). The connection is now just closed and the app retries.
+- **Linked devices:** each has its own message queue (`message_queue.to_device`, added at startup), group position and sender keys; receipts, reactions and deletes reach all of them; calls ring everywhere and stop when answered. Pushes go to the main phone only.
 - **Fix: reactions were never delivered.** The live database's `message_queue.kind` column (created outside `init.sql`) is an ENUM/short column that doesn't allow `reaction`, so every reaction failed with "Data truncated for column 'kind'" and the client resent it forever. `MessageQueueRepository` widens the column to `VARCHAR(32)` at startup when it's an ENUM or shorter than 16 (values and default kept).
 - **Group creation is signed end to end:** the `created` event now carries the client's `nonce` (it had none, so its signature could never be checked).
 - **Fix: invite links never worked.** The pool's connections don't autocommit, and `createLink` / `revokeLinks` never committed, so every new token was rolled back: the app showed a link the server didn't know ("This invite link doesn't work any more"). Link writes and lookups now commit.

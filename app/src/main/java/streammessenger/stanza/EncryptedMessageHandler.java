@@ -295,7 +295,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                 </message>
                 """, escapeXml(fromUid), UUID.randomUUID(), element, INVITES_NS,
                 reason == null ? "" : " reason='" + escapeXml(reason) + "'", escapeXml(sid), element);
-        registry.getByUserId(toUid).filter(Session::isAuthenticated).ifPresent(s -> s.writeXML(xml));
+        for (Session s : registry.readySessions(toUid)) s.writeXML(xml);
     }
 
     private void handleCanInvite(ParsedMessage parsed, String messageId, Session callerSession, String toContactId) {
@@ -330,7 +330,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                     </invite>
                 </message>
                 """, escapeXml(callerId), escapeXml(messageId), INVITES_NS, escapeXml(parsed.roomName()), escapeXml(sid));
-        registry.getByUserId(calleeId).filter(Session::isAuthenticated).ifPresent(s -> s.writeXML(inviteStanza));
+        for (Session s : registry.readySessions(calleeId)) s.writeXML(inviteStanza);
 
         // The app rings from the push (it shows the full-screen incoming call)
         PushNotificationService push = PushNotificationService.getInstance();
@@ -377,6 +377,11 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         activeCalls.put(sid, state.withState("active"));
         answeredAt.put(sid, System.currentTimeMillis());
         signal(state.callerId(), state.calleeId(), "accept", sid, null);
+        // Answered here: the callee's other devices stop ringing
+        for (Session s : registry.readySessions(calleeSession.getUid())) {
+            if (s != calleeSession) s.writeXML("<message type='chat' from='" + escapeXml(state.callerId()) + "' id='" + UUID.randomUUID()
+                    + "'><retract xmlns='" + INVITES_NS + "' reason='answered'><sid>" + escapeXml(sid) + "</sid></retract></message>");
+        }
         logger.info("Call accepted: " + sid);
     }
 
@@ -474,9 +479,17 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         }  // silently accepted
 
 
-        String stanza = buildEncryptedStanza(messageId, sender.getUid(), toRaw, type, parsed);       // include iv + <delay stamp=now>
+        for (DeviceCopy copy : parsed.copies()) {
+            boolean theirs = copy.user().equals(bareUid(toRaw)), mine = copy.user().equals(sender.getUid());
+            if (!theirs && !mine) continue;
+            if (copy.slot() == 1 ? !mine || sender.getSlot() == 1 : !delivery.linkedSlots(copy.user()).contains(copy.slot())) continue;
+            if (mine && copy.slot() == sender.getSlot()) continue;
+            delivery.enqueueTo(copy.user(), copy.slot(), sender.getUid(), messageId, "chat",
+                    buildEncryptedStanza(messageId, sender.getUid(), sender.getSlot(), toRaw, type, parsed, copy.content()));
+        }
+        String stanza = buildEncryptedStanza(messageId, sender.getUid(), sender.getSlot(), toRaw, type, parsed, parsed.encryptedContent());       // include iv + <delay stamp=now>
 
-        if (!delivery.enqueue(toRaw, sender.getUid(), messageId, "chat", stanza)) {
+        if (!delivery.enqueueTo(toRaw, 1, sender.getUid(), messageId, "chat", stanza)) {
             //TODO: sendTemporaryError(sender, messageId);       // NO server-received: the client keeps it 'queued' and retries
             logger.info("TO BE RETRIED");
             return;
@@ -537,6 +550,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
             logger.info("Deleted message to be retried");
             return;
         }
+        delivery.enqueueOwn(sender.getUid(), sender.getSlot(), messageId, "chat", stanza);
 
         metrics.messageSent();
         sendServerReceipt(sender, messageId);
@@ -616,9 +630,11 @@ public final class EncryptedMessageHandler implements StanzaHandler {
      */
     private String buildEncryptedStanza(String messageId,
                                         String fromJid,
+                                        int fromSlot,
                                         String toJid,
                                         String type,
-                                        ParsedMessage parsed) {
+                                        ParsedMessage parsed,
+                                        String content) {
         StringBuilder sb = new StringBuilder();
         sb.append(String.format(
                 "<message id='%s' from='%s' to='%s' type='%s'>",
@@ -635,13 +651,15 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                 escapeXml(parsed.msgType())
         ));
 
+        // Which of the sender's devices encrypted this. Absent means their main phone.
+        if (fromSlot != 1) sb.append(" dev='").append(fromSlot).append("'");
         if (parsed.mimeType() != null) {
             sb.append(String.format(
                     " mime='%s'", escapeXml(parsed.mimeType())));
         }
 
         sb.append(">");
-        sb.append(parsed.encryptedContent());
+        sb.append(content);
         sb.append("</encrypted>");
 
         // Edited reference
@@ -704,6 +722,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         long callDuration        = 0L;
         long startedAt           = 0L;
         String retry             = null;
+        java.util.List<DeviceCopy> copies = new java.util.ArrayList<>();
 
         try {
             int depth = 1;
@@ -729,6 +748,14 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                         depth--; // readText consumed the end element
                     }
 
+                    // The same message for other devices
+                    else if ("d".equals(name) && DEVICES_NS.equals(ns)) {
+                        String u = getAttr(child, "u"), sl = getAttr(child, "s");
+                        String text = readText(reader);
+                        depth--; // readText consumed the end element
+                        try { if (u != null && copies.size() < MAX_COPIES) copies.add(new DeviceCopy(u, Integer.parseInt(sl), text)); }
+                        catch (NumberFormatException ignored) {}
+                    }
                     // Encrypted metadata
                     else if ("meta".equals(name) && E2EE_NS.equals(ns)) {
                         metaIv           = getAttr(child, "iv");
@@ -850,7 +877,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                 mimeType, replyToId,
                 receiptType, receiptId, chatState,
                 replaceId, deletedId, isCall, callAction,  roomName,
-                callId, callDuration, startedAt, retry
+                callId, callDuration, startedAt, retry, copies
         );
     }
 
@@ -967,6 +994,11 @@ public final class EncryptedMessageHandler implements StanzaHandler {
     // Inner type
     // =========================================================================
 
+    /** The message encrypted for one more device: a linked one of the recipient's, or another of the sender's. */
+    private record DeviceCopy(String user, int slot, String content) {}
+    private static final String DEVICES_NS = "urn:omnyrex:devices:0";
+    private static final int MAX_COPIES = 16;
+
     private record ParsedMessage(
             String encryptedContent,
             String msgType,
@@ -985,7 +1017,8 @@ public final class EncryptedMessageHandler implements StanzaHandler {
             String callId,
             long callDuration,
             long startedAt,
-            String retry
+            String retry,
+            java.util.List<DeviceCopy> copies
     ) {
         boolean isReceiptOnly() {
             return receiptType != null
@@ -1032,4 +1065,6 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                     calleeId, calleeJid, callType, startedAt, newState);
         }
     }
+
+    private static String bareUid(String jid) { int at = jid.indexOf('@'); return at < 0 ? jid : jid.substring(0, at); }
 }

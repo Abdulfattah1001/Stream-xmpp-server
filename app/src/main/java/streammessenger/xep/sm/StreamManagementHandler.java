@@ -148,7 +148,7 @@ public final class StreamManagementHandler {
 
         String smId = generateSmId();
         session.enableStreamManagement(smId, resumable);
-        discardLimboFor(session.getUid(), session.getResource());   // full auth supersedes old SM state
+        discardLimboFor(session.getUid(), session.getResource(), session.getSlot());   // full auth supersedes old SM state
         session.setActivationHook(activationHook());
         session.setReady(true);
         session.onClientActive();
@@ -189,7 +189,7 @@ public final class StreamManagementHandler {
 
         String smId = generateSmId();
         session.enableStreamManagement(smId, resumable);
-        discardLimboFor(session.getUid(), session.getResource());
+        discardLimboFor(session.getUid(), session.getResource(), session.getSlot());
 
         // 1. Attach the activation hook FIRST so it exists when setReady is called
         session.setActivationHook(activationHook());
@@ -229,11 +229,11 @@ public final class StreamManagementHandler {
     }
 
     /** Called during handleEnable to drop old state on a fresh full login */
-    public void discardLimboFor(String userId, String resource) {
+    public void discardLimboFor(String userId, String resource, int slot) {
         logger.info("Discard for Limbo");
         smStateStore.entrySet().removeIf(e -> {
             PersistedSmState p = e.getValue();
-            if (p.userId().equals(userId) && Objects.equals(p.resource(), resource)) {
+            if (p.userId().equals(userId) && p.slot() == slot && Objects.equals(p.resource(), resource)) {
                 delivery.requeueSession(p.sessionId());
                 return true;
             }
@@ -281,7 +281,7 @@ public final class StreamManagementHandler {
         try {
             AckResult r = session.processAck(Long.parseLong(hAttr.getValue().trim()));
             delivery.onAcked(session, r.dbSeqs());
-            groups.onAcked(session.getUid(), r.groupMax());
+            groups.onAcked(session.getUid(), session.getSlot(), r.groupMax());
         } catch (NumberFormatException e) { logger.warning("SM <a> invalid h"); }
     }
     /**
@@ -427,6 +427,10 @@ public final class StreamManagementHandler {
         return true;
     }*/
 
+    private java.util.function.Predicate<String> loginStillValid = hash -> true;
+    /** Asked on every resume, with the hash of the token the session signed in with. */
+    public void setLoginCheck(java.util.function.Predicate<String> check) { this.loginStillValid = check; }
+
     public boolean handleResume(StartElement element, XMLEventReader reader, Session ns) {
         Attribute prev = element.getAttributeByName(new QName("previd")), hA = element.getAttributeByName(new QName("h"));
         if (prev == null || hA == null) { ns.writeRaw(buildFailed("bad-request")); return false; }
@@ -442,6 +446,11 @@ public final class StreamManagementHandler {
             if (smStateStore.remove(prevSmId, p)) delivery.requeueSession(p.sessionId());
             ns.writeRaw(buildFailed("item-not-found")); return false;
         }
+        // Resuming skips sign-in, so a phone that has been logged out must not get back in this way
+        if (!loginStillValid.test(p.tokenHash())) {
+            if (smStateStore.remove(prevSmId, p)) delivery.requeueSession(p.sessionId());
+            ns.writeRaw(buildFailed("item-not-found")); return false;
+        }
         StreamManagementState sm = p.state();
         if (h < 0 || h > sm.getOutboundSeq()) { ns.writeRaw(buildFailed("bad-request")); return false; }  // keep state
         if (!smStateStore.remove(prevSmId, p)) { ns.writeRaw(buildFailed("item-not-found")); return false; } // one resume wins
@@ -454,10 +463,11 @@ public final class StreamManagementHandler {
             smStateStore.put(prevSmId, p);
             ns.writeRaw(buildFailed("internal-server-error")); return false;
         }
-        groups.onAcked(p.userId(), acked.groupMax());
+        groups.onAcked(p.userId(), p.slot(), acked.groupMax());
 
         ns.setUid(p.userId());                                                 // no more jid clobbering
         ns.setContactId(p.contactId());
+        ns.setLogin(p.tokenHash(), p.slot());
         ns.setResource(p.resource());
         ns.setSessionState(SessionState.AUTHENTICATED);
         ns.enableStreamManagementWithState(sm);
@@ -499,6 +509,8 @@ public final class StreamManagementHandler {
                 session.getSessionId(),
                 session.getContactId(),
                 session.getResource(),
+                session.getTokenHash(),
+                session.getSlot(),
                 System.currentTimeMillis()
         ));
 
@@ -614,6 +626,8 @@ public final class StreamManagementHandler {
             String sessionId,
             String contactId,
             String resource,
+            String tokenHash,
+            int slot,
             long savedAt
     ) {}
 }

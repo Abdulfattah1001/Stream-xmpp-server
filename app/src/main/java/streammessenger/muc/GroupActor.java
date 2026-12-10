@@ -126,7 +126,7 @@ final class GroupActor implements Runnable {
         for (Entry e : accepted) {
             recent.put(e.eventId(), e.gseq());
             e.cmd().reply.accept(Cmd.Result.ok(e.gseq(), e.epoch()));          // server-received only after commit
-            svc.cursors.advance(groupId, e.sender(), e.gseq());
+            svc.cursors.advance(groupId, GroupCursors.key(e.sender(), e.cmd().origin == null ? 1 : e.cmd().origin.getSlot()), e.gseq());
             svc.afterCommit(groupId, e, state);
         }
     }
@@ -226,6 +226,9 @@ final class GroupActor implements Runnable {
         for (Tree it : c.items) {
             String to = Ids.userId(it.attr("to"));
             log.log(Level.INFO,"HANDLING ... to " + to);
+            int slot;
+            try { slot = it.attr("device") == null ? 1 : Integer.parseInt(it.attr("device")); }
+            catch (NumberFormatException e)               { c.reply.accept(Cmd.Result.err("bad-request")); return; }
             if (!state.members.containsKey(to))           { c.reply.accept(Cmd.Result.err("forbidden")); return; }   // never SKDM a non-member
             // The digest makes a NEW key in the same epoch (periodic rotation, reinstall, re-key) a new queue row:
             // the queue keeps the old payload on a duplicate id, so the recipient would never get the new key.
@@ -236,7 +239,7 @@ final class GroupActor implements Runnable {
                     + "<skdm xmlns='urn:xmpp:e2ee:group:0' group='" + groupId + "' epoch='" + c.epoch + "' from_device='" + Xml.esc(c.device)
                     + "' to_device='" + Xml.esc(it.attr("device")) + "' ptype='" + Xml.esc(it.attr("ptype")) + "'>"
                     + Xml.esc(it.text.toString()) + "</skdm></message>";
-            rows.add(new MessageQueueRepository.Row(to, c.sender, id, "skdm", xml));
+            rows.add(new MessageQueueRepository.Row(to, slot, c.sender, id, "skdm", xml));
         }
         int epoch = state.epoch;
         svc.skdmPool.execute(() -> {

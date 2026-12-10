@@ -227,6 +227,8 @@ public final class AuthManager {
 
         // 6. Auth succeeded
         clearFailures(clientIp);
+        String tokenHash = DatabaseManager.hashToken(rawToken.trim());
+        session.setLogin(tokenHash, db.slotOfLogin(tokenHash));
         session.setContactId(validate.contactId());
         session.setSessionState(SessionState.AUTHENTICATED);
         session.touchActivity();

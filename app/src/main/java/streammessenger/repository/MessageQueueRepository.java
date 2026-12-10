@@ -16,7 +16,33 @@ public final class MessageQueueRepository {
     public record QueuedItem(long seq, String messageId, String kind, String payload) {}
 
     private final ConnectionPool pool;
-    public MessageQueueRepository(ConnectionPool pool) { this.pool = pool; ensureKindColumn(); }
+    public MessageQueueRepository(ConnectionPool pool) { this.pool = pool; ensureKindColumn(); perDevice = ensureDeviceColumn(); }
+
+    /** False if message_queue has no to_device column and it couldn't be added: linked devices then get nothing. */
+    private final boolean perDevice;
+
+    private boolean ensureDeviceColumn() {
+        try (Connection c = pool.getConnection()) {
+            boolean there;
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+                  + "AND TABLE_NAME = 'message_queue' AND COLUMN_NAME = 'to_device'");
+                 ResultSet rs = ps.executeQuery()) { there = rs.next(); }
+            if (!there) {
+                try (Statement st = c.createStatement()) {
+                    st.execute("ALTER TABLE message_queue ADD COLUMN to_device INT NOT NULL DEFAULT 1");
+                }
+            }
+            c.commit();
+            return true;
+        } catch (SQLException e) {
+            LOG.warning("message_queue.to_device not added, linked devices won't get messages: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** The unique key is (message, user, kind): a linked device's copy needs an id of its own. */
+    private static String rowId(String messageId, int slot) { return slot == 1 ? messageId : messageId + "~" + slot; }
 
     private static final java.util.logging.Logger LOG = java.util.logging.Logger.getLogger(MessageQueueRepository.class.getName());
 
@@ -50,17 +76,21 @@ public final class MessageQueueRepository {
         }
     }
 
-    /** Idempotent: same (to, id, kind) returns the existing seq. */
-    public long enqueue(String to, String from, String messageId, String kind,
+    /** Idempotent: same (to, slot, id, kind) returns the existing seq. */
+    public long enqueue(String to, int slot, String from, String messageId, String kind,
                         String payload, long ttlSeconds) throws SQLException {
         String sql = """
             INSERT INTO message_queue (message_id,to_user_id,from_user_id,kind,payload,expires_at)
             VALUES (?,?,?,?,?, DATE_ADD(NOW(), INTERVAL ? SECOND))
             ON DUPLICATE KEY UPDATE seq = LAST_INSERT_ID(seq)
             """;
+        if (slot != 1) {
+            if (!perDevice) throw new SQLException("no to_device column");
+            sql = sql.replace("expires_at)", "expires_at,to_device)").replace("SECOND))", "SECOND)," + slot + ")");
+        }
         try (Connection c = pool.getConnection();
              PreparedStatement ps = c.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
-            ps.setString(1, messageId); ps.setString(2, to); ps.setString(3, from);
+            ps.setString(1, rowId(messageId, slot)); ps.setString(2, to); ps.setString(3, from);
             ps.setString(4, kind);      ps.setString(5, payload); ps.setLong(6, ttlSeconds);
             ps.executeUpdate();
             c.commit();
@@ -78,14 +108,15 @@ public final class MessageQueueRepository {
         }
     }
 
-    public record Row(String to, String from, String messageId, String kind, String payload) {}
+    public record Row(String to, int slot, String from, String messageId, String kind, String payload) {}
     public void enqueueBatch(List<Row> rows, long ttlSeconds) throws SQLException {
-        String sql = "INSERT INTO message_queue (message_id,to_user_id,from_user_id,kind,payload,expires_at) "
-                + "VALUES (?,?,?,?,?,DATE_ADD(NOW(), INTERVAL ? SECOND)) ON DUPLICATE KEY UPDATE seq = LAST_INSERT_ID(seq)";
+        String sql = "INSERT INTO message_queue (message_id,to_user_id,from_user_id,kind,payload,expires_at" + (perDevice ? ",to_device" : "") + ") "
+                + "VALUES (?,?,?,?,?,DATE_ADD(NOW(), INTERVAL ? SECOND)" + (perDevice ? ",?" : "") + ") ON DUPLICATE KEY UPDATE seq = LAST_INSERT_ID(seq)";
         try (Connection c = pool.getConnection()) {
             try (PreparedStatement ps = c.prepareStatement(sql)) {
                 for (Row r : rows) {
-                    ps.setString(1, r.messageId()); ps.setString(2, r.to()); ps.setString(3, r.from());
+                    if (perDevice) ps.setInt(7, r.slot()); else if (r.slot() != 1) continue;
+                    ps.setString(1, rowId(r.messageId(), r.slot())); ps.setString(2, r.to()); ps.setString(3, r.from());
                     ps.setString(4, r.kind()); ps.setString(5, r.payload()); ps.setLong(6, ttlSeconds);
                     ps.addBatch();
                 }
@@ -95,13 +126,14 @@ public final class MessageQueueRepository {
     }
 
     /** Atomically claims up to `limit` pending rows for this session (safe with multi-session / multi-node). */
-    public List<QueuedItem> claimBatch(String userId, String sessionId, int limit) throws SQLException {
+    public List<QueuedItem> claimBatch(String userId, int slot, String sessionId, int limit) throws SQLException {
+        if (slot != 1 && !perDevice) return List.of();
         try (Connection c = pool.getConnection()) {
             List<QueuedItem> items = new ArrayList<>();
             try (PreparedStatement sel = c.prepareStatement("""
                 SELECT seq,message_id,kind,payload FROM message_queue
                 WHERE to_user_id=? AND status='pending' AND expires_at>NOW()
-                ORDER BY seq LIMIT ? FOR UPDATE SKIP LOCKED""")) {
+                %s ORDER BY seq LIMIT ? FOR UPDATE SKIP LOCKED""".formatted(perDevice ? "AND to_device=" + slot : ""))) {
                 sel.setString(1, userId); sel.setInt(2, limit);
                 try (ResultSet rs = sel.executeQuery()) {
                     while (rs.next()) items.add(new QueuedItem(rs.getLong(1), rs.getString(2),

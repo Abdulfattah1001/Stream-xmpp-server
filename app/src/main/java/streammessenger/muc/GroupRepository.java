@@ -33,6 +33,8 @@ public final class GroupRepository {
         try (Connection c = pool.getConnection(); var st = c.createStatement()) {
             st.execute("CREATE TABLE IF NOT EXISTS group_link (token VARCHAR(64) NOT NULL PRIMARY KEY, group_id VARCHAR(64) NOT NULL, "
                     + "created_by VARCHAR(64) NOT NULL, created_at BIGINT NOT NULL, revoked_at BIGINT NULL, KEY idx_group_link_group (group_id))");
+            st.execute("CREATE TABLE IF NOT EXISTS group_device_cursor (group_id VARCHAR(64) NOT NULL, device_key VARCHAR(64) NOT NULL, "
+                    + "acked_gseq BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (device_key, group_id))");
         } catch (SQLException e) { logger.warning("group_link table not created: " + e.getMessage()); }
     }
 
@@ -223,7 +225,27 @@ public final class GroupRepository {
         }
     }
 
-    public void flushCursors(Collection<CursorRow> rows) throws SQLException {
+    /** group -> acknowledged position of a linked device ("user#slot"). */
+    public Map<String, Long> deviceCursors(String deviceKey) throws SQLException {
+        try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(
+                "SELECT group_id,acked_gseq FROM group_device_cursor WHERE device_key=?")) {
+            ps.setString(1, deviceKey); Map<String, Long> m = new HashMap<>();
+            try (ResultSet rs = ps.executeQuery()) { while (rs.next()) m.put(rs.getString(1), rs.getLong(2)); }
+            c.commit(); return m;
+        }
+    }
+
+    public void flushCursors(Collection<CursorRow> all) throws SQLException {
+        List<CursorRow> linked = all.stream().filter(r -> r.userId().contains("#")).toList();
+        if (!linked.isEmpty()) {
+            try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(
+                    "INSERT INTO group_device_cursor (group_id,device_key,acked_gseq) VALUES (?,?,?) "
+                  + "ON DUPLICATE KEY UPDATE acked_gseq=GREATEST(acked_gseq,VALUES(acked_gseq))")) {
+                for (CursorRow r : linked) { ps.setString(1, r.groupId()); ps.setString(2, r.userId()); ps.setLong(3, r.acked()); ps.addBatch(); }
+                ps.executeBatch(); c.commit();
+            }
+        }
+        List<CursorRow> rows = all.stream().filter(r -> !r.userId().contains("#")).toList();
         if (rows.isEmpty()) return;
         try (Connection c = pool.getConnection()) {
             try (PreparedStatement ps = c.prepareStatement("UPDATE group_member SET acked_gseq=GREATEST(acked_gseq,?),read_gseq=GREATEST(read_gseq,?) WHERE group_id=? AND user_id=?")) {

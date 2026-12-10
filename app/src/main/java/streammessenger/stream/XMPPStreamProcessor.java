@@ -115,6 +115,11 @@ public final class XMPPStreamProcessor {
         this.db     = db;
         this.metrics = metrics;
         this.smHandler = new StreamManagementHandler(registry, delivery, presence, groupService);
+        this.smHandler.setLoginCheck(hash -> {
+            // Unknown (database error) counts as ended: the phone then signs in normally, which checks again
+            try { return hash != null && !db.activeLogins(java.util.Set.of(hash)).isEmpty(); }
+            catch (java.sql.SQLException e) { return false; }
+        });
 
         this.presence = presence; this.delivery = delivery;
         this.carbonHandler = carbonHandler;

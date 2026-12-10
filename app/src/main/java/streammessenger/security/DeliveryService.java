@@ -37,23 +37,65 @@ public final class DeliveryService {
         this.offlineNotifier = offlineNotifier;
     }
 
-    /** Persist FIRST. Returns false only if the row is not durably stored. */
-    public boolean enqueue(String toUser, String fromUser, String messageId, String kind, String stanzaXml) {
-        String bareTo = toUser.contains("@") ? toUser.substring(0, toUser.indexOf('@')) : toUser;
-        log.info("Sending message to "+bareTo +" from "+fromUser);
-        try { 
-            repo.enqueue(bareTo, fromUser, messageId, kind, stanzaXml, TTL_SECONDS);
+    /** The user's linked devices, besides their main phone (slot 1). */
+    public interface LinkedDevices { java.util.Set<Integer> of(String userId) throws SQLException; }
+    private volatile LinkedDevices linkedDevices = uid -> java.util.Set.of();
+    public void setLinkedDevices(LinkedDevices l) { this.linkedDevices = l; }
+    private record Linked(java.util.Set<Integer> slots, long at) {}
+    private final ConcurrentHashMap<String, Linked> linkedCache = new ConcurrentHashMap<>();
+    private static final long LINKED_CACHE_MS = 10_000;
+
+    public java.util.Set<Integer> linkedSlots(String userId) {
+        long now = System.currentTimeMillis();
+        Linked l = linkedCache.get(userId);
+        if (l != null && now - l.at() < LINKED_CACHE_MS) return l.slots();
+        try {
+            java.util.Set<Integer> slots = linkedDevices.of(userId);
+            if (linkedCache.size() > 20_000) linkedCache.clear();
+            linkedCache.put(userId, new Linked(slots, now));
+            return slots;
         } catch (SQLException e) {
-            log.severe("enqueue failed: " + e); 
-            return false; 
+            log.warning("linked devices: " + e);
+            return l == null ? java.util.Set.of() : l.slots();
         }
-        
-        registry.bestReadySession(bareTo).ifPresentOrElse(
-            this::request,
-            () -> offlineNotifier.accept(bareTo, kind)
-        );
+    }
+
+    /** Something every device of the user can read. Persist FIRST: false only if it isn't stored for the main phone. */
+    public boolean enqueue(String toUser, String fromUser, String messageId, String kind, String stanzaXml) {
+        String to = bare(toUser);
+        if (!enqueueTo(to, 1, fromUser, messageId, kind, stanzaXml)) return false;
+        for (int slot : linkedSlots(to)) enqueueTo(to, slot, fromUser, messageId, kind, stanzaXml);
         return true;
     }
+
+    /** For the user's own other devices: what one of them just did. */
+    public void enqueueOwn(String uid, int exceptSlot, String messageId, String kind, String stanzaXml) {
+        java.util.Set<Integer> linked = linkedSlots(uid);
+        if (linked.isEmpty()) return;
+        if (exceptSlot != 1) enqueueTo(uid, 1, uid, messageId, kind, stanzaXml);
+        for (int slot : linked) if (slot != exceptSlot) enqueueTo(uid, slot, uid, messageId, kind, stanzaXml);
+    }
+
+    /** For one device (a message is encrypted separately for each). */
+    public boolean enqueueTo(String toUser, int slot, String fromUser, String messageId, String kind, String stanzaXml) {
+        String to = bare(toUser);
+        try {
+            repo.enqueue(to, slot, fromUser, messageId, kind, stanzaXml, TTL_SECONDS);
+        } catch (SQLException e) {
+            log.severe("enqueue failed: " + e);
+            return false;
+        }
+        boolean mainOnline = false;
+        for (Session s : registry.readySessions(to)) {
+            if (s.getSlot() == slot) request(s);
+            if (s.getSlot() == 1) mainOnline = true;
+        }
+        // A linked device doesn't get pushes yet: it catches up when it's opened. Its user's main phone does the ringing.
+        if (slot == 1 && !mainOnline && !to.equals(fromUser)) offlineNotifier.accept(to, kind);
+        return true;
+    }
+
+    private static String bare(String user) { return user.contains("@") ? user.substring(0, user.indexOf('@')) : user; }
 
     public void enqueueBatch(List<MessageQueueRepository.Row> rows) throws SQLException {
         repo.enqueueBatch(rows, TTL_SECONDS);
@@ -84,7 +126,7 @@ public final class DeliveryService {
             while (p.dirty.getAndSet(false)) {
                 boolean worked = false, queueEmpty = false;
                 while (s.isReady() && s.inFlightDurable() < MAX_IN_FLIGHT) {   // 1:1 queue FIRST (SKDMs must precede group msgs)
-                    var batch = repo.claimBatch(s.getUid(), s.getSessionId(), BATCH);
+                    var batch = repo.claimBatch(s.getUid(), s.getSlot(), s.getSessionId(), BATCH);
                     log.info("FETCH BATCH "+batch.size() +" FOR USER "+s.getUid());
                     if (batch.isEmpty()) { queueEmpty = true; break; }
                     worked = true;
@@ -115,7 +157,7 @@ public final class DeliveryService {
             while (p.dirty.getAndSet(false)) {
                 while (s.isReady() && s.inFlightDurable() < MAX_IN_FLIGHT) {
                     List<MessageQueueRepository.QueuedItem> batch =
-                            repo.claimBatch(s.getUid(), s.getSessionId(), BATCH);
+                            repo.claimBatch(s.getUid(), s.getSlot(), s.getSessionId(), BATCH);
                     log.info("Pump claimed " + batch.size() + " rows for user " + s.getUid());
                     if (batch.isEmpty()) break;
                     
@@ -163,10 +205,10 @@ public final class DeliveryService {
         catch (SQLException e) { log.warning("isQueued: " + e); return false; }
     }
 
-    /** True if the user has a session that can take stanzas now. */
+    /** True if the user's main phone is connected (that's the one pushes go to). */
     public boolean isReachable(String toUser) {
         String bareTo = toUser.contains("@") ? toUser.substring(0, toUser.indexOf('@')) : toUser;
-        return registry.bestReadySession(bareTo).isPresent();
+        return registry.readySessions(bareTo).stream().anyMatch(s -> s.getSlot() == 1);
     }
 
     private volatile java.util.function.Consumer<String> onArmed = uid -> {};

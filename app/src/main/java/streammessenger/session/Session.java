@@ -162,6 +162,14 @@ public class Session {
 
     public String getDeviceId() { return deviceId; }
 
+    /** The Signal device this connection belongs to: 1 = the main phone, anything else a linked device. */
+    private volatile int slot = 1;
+    /** Hash of the login token, to notice when the login is revoked. */
+    public int getSlot() { return slot; }
+    public String getTokenHash() { return tokenHash; }
+    public void setLogin(String tokenHash, int slot) { this.tokenHash = tokenHash; this.slot = slot; }
+
+
     /**
      * Gets the user uid in the format [u_61bid] from the jid
      * @return the uid of the user

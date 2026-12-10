@@ -4,6 +4,7 @@ All notable changes to this project are documented here
 
 ## [Unreleased] - group chat (branch `muc-patches`; revert point: tag `pre-muc-patches-2026-12-04`)
 
+- **Push content from a linked device names the device** (`slot~ciphertext`), so the receiving phone decrypts it with the right session.
 - **A phone that's been logged out is disconnected within 5 seconds** (`RevokedLoginSweeper`), so an account is only in use on one main phone. It can't come back through stream resume either: resume skipped sign-in and only needed the stream id, so it now re-checks the login.
 - **Fix: a database error during login signed the user out of the app** (it looked like a wrong password). The connection is now just closed and the app retries.
 - **Linked devices:** each has its own message queue (`message_queue.to_device`, added at startup), group position and sender keys; receipts, reactions and deletes reach all of them; calls ring everywhere and stop when answered. Pushes go to the main phone only.

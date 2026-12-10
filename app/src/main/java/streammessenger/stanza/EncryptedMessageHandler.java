@@ -506,7 +506,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         } else {
             // Normal message stanza
             sendServerReceipt(sender, messageId);
-            notifyIfAway(toRaw, sender.getUid(), messageId, parsed);
+            notifyIfAway(toRaw, sender.getUid(), sender.getSlot(), messageId, parsed);
         }
     }
 
@@ -518,19 +518,21 @@ public final class EncryptedMessageHandler implements StanzaHandler {
      * that hasn't acknowledged it within 15 s (a phone that lost its network without closing the
      * socket still looks connected until the keep-alive notices).
      */
-    private void notifyIfAway(String toRaw, String fromUid, String messageId, ParsedMessage parsed) {
+    private void notifyIfAway(String toRaw, String fromUid, int fromSlot, String messageId, ParsedMessage parsed) {
         if (parsed.msgType() != null && SILENT_TYPES.contains(parsed.msgType())) return;
         PushNotificationService push = PushNotificationService.getInstance();
         if (push == null) return;
         String to = bareJid(toRaw);
+        // "7041~…": encrypted by the sender's linked device 7041, not their main phone
+        String content = fromSlot == 1 || parsed.encryptedContent() == null ? parsed.encryptedContent() : fromSlot + "~" + parsed.encryptedContent();
         if (!delivery.isReachable(to)) {
-            push.sendMessageNotification(to, messageId, fromUid, parsed.msgType(), parsed.encryptedContent());
+            push.sendMessageNotification(to, messageId, fromUid, parsed.msgType(), content);
             return;
         }
         scheduler.schedule(() -> {
             if (delivery.isQueued(to, messageId, "chat")) {
                 logger.info("Message " + messageId + " not acknowledged by " + to + " after 15 s: pushing");
-                push.sendMessageNotification(to, messageId, fromUid, parsed.msgType(), parsed.encryptedContent());
+                push.sendMessageNotification(to, messageId, fromUid, parsed.msgType(), content);
             }
         }, 15, TimeUnit.SECONDS);
     }

@@ -525,7 +525,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
     private static final String OWN_DEVICES = "device_sync";
 
     /** Hidden 1:1 types: handled silently by the app, never worth waking a phone for. */
-    private static final java.util.Set<String> SILENT_TYPES = java.util.Set.of("status_key", "poll_vote", "status_like", "note_sync", OWN_DEVICES);
+    private static final java.util.Set<String> SILENT_TYPES = java.util.Set.of("status_key", "poll_vote", "status_like", "note_sync", "live_location", OWN_DEVICES);
 
     /**
      * Push for a new 1:1 message when the recipient can't get it live: no ready session, or a session

@@ -4,6 +4,7 @@ All notable changes to this project are documented here
 
 ## [Unreleased] - group chat (branch `muc-patches`; revert point: tag `pre-muc-patches-2026-12-04`)
 
+- **Privacy: profile sync hides a photo or About from whoever isn't allowed to see it, and groups respect "who can add me".** Creating a group with, or adding, someone who only lets their contacts add them (and doesn't have the creator in theirs) is refused with `not-allowed`. Same rules as the web API (`roster/PrivacyRules`). Last seen was already applied, but the app never sent the setting; it does now, through the web API.
 - **Fix: group pushes were never sent.** The group service was given a notifier that only wrote to the log. It wakes offline members now, also when they're added to a group.
 - Edits of shared notes (`note_sync`) don't push.
 - **Fix: contacts stayed "offline", and their photo, about and statuses weren't announced, after the server restarted** (a resumed connection has no contact list), or when contacts were added while connected. The list is read again whenever the app comes alive, and every minute.

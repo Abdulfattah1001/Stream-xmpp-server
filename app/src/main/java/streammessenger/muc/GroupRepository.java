@@ -25,6 +25,17 @@ public final class GroupRepository {
     private final ConnectionPool pool;
     public GroupRepository(ConnectionPool p) { this.pool = p; ensureTables(); }
 
+    /** Those of [users] who don't let [actor] add them to groups (Settings > Privacy > Groups). */
+    public java.util.List<String> refusingToBeAdded(String actor, java.util.Collection<String> users) {
+        java.util.List<String> no = new java.util.ArrayList<>();
+        try (Connection c = pool.getConnection()) {
+            for (String u : users) if (!streammessenger.roster.PrivacyRules.allowed(c, u, actor, "groups")) no.add(u);
+        } catch (SQLException e) {
+            logger.warning("group privacy not checked: " + e.getMessage());   // a database hiccup doesn't stop groups
+        }
+        return no;
+    }
+
     // ------------------------------------------------------------------ invite links
     // The old system's links (group_invite_links) belong to the old `groups` tables, so they never worked for these
     // groups: an admin here isn't one there, and joining by link never made you a member here.

@@ -157,6 +157,9 @@ public final class GroupService implements DeliveryService.ExtraPump {
         else GroupHandler.iqError(s, iqId, r.error()); });
         c.sysType = sysType; c.subject = Ids.userId(cmd.attr("user")); c.role = cmd.attr("role");
         c.sig = cmd.attr("sig");c.fields = cmd.attrs; c.nonce = nonce;
+        if (sysType.equals("add") && c.subject != null && !repo.refusingToBeAdded(s.getUid(), List.of(c.subject)).isEmpty()) {
+            GroupHandler.iqError(s, iqId, "not-allowed"); return;       // they only let their contacts add them
+        }
         /*if (sysType.equals("add")) {                                   // card is looked up HERE, never on the actor thread
             ProfileCards.Card cd = cards.card(c.subject);
             c.cardXml = "<card u='" + c.subject + "' n='" + Xml.esc(cd.name()) + "' pv='" + cd.version() + "'/>";
@@ -179,6 +182,8 @@ public final class GroupService implements DeliveryService.ExtraPump {
         Set<String> members = new LinkedHashSet<>();
         for (Tree k : cmd.kids) if (k.name.equals("m") && !Ids.userId(k.attr("u")).equals(s.getUid())) members.add(Ids.userId(k.attr("u")));
         if (name == null || name.isBlank() || /*members.isEmpty() || members.size() > 1023 ||*/ !allExist.test(members)) { log.info("BAD-REQUEST"); GroupHandler.iqError(s, iqId, "bad-request"); return; }
+        // Someone who only lets their contacts add them, and doesn't have the creator in theirs: the app says so
+        if (!repo.refusingToBeAdded(s.getUid(), members).isEmpty()) { GroupHandler.iqError(s, iqId, "not-allowed"); return; }
         String g = "g_" + HexFormat.of().formatHex(randomBytes(6)), eventId = "sys:" + g + ":created";
         StringBuilder roster = new StringBuilder("<members>");
         roster.append("<m u='").append(s.getUid()).append("' r='admin'/>");

@@ -67,9 +67,19 @@ public final class ProfileSyncManager implements AutoCloseable {
             Profile p = fetchProfile(it.userId(), it.have());
             if (p == null) { results.add(ProfileWire.ProfileResult.error(it.userId(), "item-not-found")); continue; }
             if (p.version() <= it.have()) { unchangedVersions.put(p.userId(), p.version()); results.add(ProfileWire.ProfileResult.unchanged(p.userId(), p.version())); }
-            else results.add(ProfileWire.ProfileResult.full(p));
+            else results.add(ProfileWire.ProfileResult.full(visibleTo(s.userId(), p)));
         }
         return ProfileWire.profiles(g.id(), results, unchangedVersions);
+    }
+
+    /** Their photo and About only if they let this viewer see them (PrivacyRules). Never cached: it's per viewer. */
+    private Profile visibleTo(String viewer, Profile p) throws SQLException {
+        if (p.userId().equals(viewer)) return p;
+        boolean photo = Jdbc.withConnection(ds, c -> PrivacyRules.allowed(c, p.userId(), viewer, "profile_photo"));
+        boolean about = Jdbc.withConnection(ds, c -> PrivacyRules.allowed(c, p.userId(), viewer, "about"));
+        if (photo && about) return p;
+        return new Profile(p.userId(), p.version(), p.displayName(), photo ? p.avatarHash() : null, about ? p.statusText() : null,
+                p.metadata(), p.updatedAt());
     }
 
     /**

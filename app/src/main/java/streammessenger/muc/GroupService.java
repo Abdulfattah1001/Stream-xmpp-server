@@ -184,7 +184,7 @@ public final class GroupService implements DeliveryService.ExtraPump {
         roster.append("<m u='").append(s.getUid()).append("' r='admin'/>");
         for (String m : members) roster.append("<m u='").append(m).append("' r='member'/>");
         roster.append("</members>");
-        String xml = "<message type='groupchat' id='" + eventId + "' from='" + g + "' gseq='1'><group-event xmlns='urn:xmpp:group:0' type='created' actor='"
+        String xml = "<message type='groupchat' id='" + eventId + "' from='" + g + "' gseq='1' ts='" + System.currentTimeMillis() + "'><group-event xmlns='urn:xmpp:group:0' type='created' actor='"
                 + s.getUid() + "' subject='' role='' info_version='1' epoch='1' sig='" + Xml.esc(cmd.attr("sig") == null ? "" : cmd.attr("sig"))
                 + "' nonce='" + Xml.esc(cmd.attr("nonce") == null ? "" : cmd.attr("nonce")) + "'>"
                 + "<info name='" + Xml.esc(name) + "' description='' avatar='' send_policy='all' edit_policy='admins' join_policy='invite' count='" + (members.size() + 1) + "'/>"
@@ -195,6 +195,7 @@ public final class GroupService implements DeliveryService.ExtraPump {
         List<String> all = new ArrayList<>(members);
         all.add(s.getUid());
         for (String u : all) bindUser(g, u, 0, 1);
+        for (String m : members) wakeIfOffline(m);          // else they hear of the group only once someone writes in it
         GroupHandler.iqResult(s, iqId, "<created xmlns='urn:xmpp:group:0' group='" + g + "' gseq='1' epoch='1'/>");
     }
 
@@ -259,6 +260,7 @@ public final class GroupService implements DeliveryService.ExtraPump {
             case "add", "join" -> {
                 bindUser(g, e.subject(), e.gseq() - 1, e.gseq());
                 groupsCache.invalidate(e.subject());
+                if (!e.subject().equals(e.sender())) wakeIfOffline(e.subject());
             }
             case "remove", "leave" -> {
                 for (Session s : registry.sessionsOf(e.subject())) {
@@ -285,6 +287,12 @@ public final class GroupService implements DeliveryService.ExtraPump {
             watchers.computeIfAbsent(g, k -> ConcurrentHashMap.newKeySet()).add(s);
             delivery.request(s);
         }
+    }
+
+    /** Wakes someone's phone, so it connects and learns it was added to a group. */
+    private void wakeIfOffline(String userId) {
+        for (Session s : registry.sessionsOf(userId)) if (s.isReady()) return;
+        offlineNotifier.accept(userId, "group");
     }
 
     private void pushOffline(String g, Entry e, GroupState st, Set<Session> ws) {

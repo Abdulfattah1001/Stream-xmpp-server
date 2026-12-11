@@ -4,6 +4,8 @@ All notable changes to this project are documented here
 
 ## [Unreleased] - group chat (branch `muc-patches`; revert point: tag `pre-muc-patches-2026-12-04`)
 
+- **Fix: group pushes were never sent.** The group service was given a notifier that only wrote to the log. It wakes offline members now, also when they're added to a group.
+- Edits of shared notes (`note_sync`) don't push.
 - **Fix: contacts stayed "offline", and their photo, about and statuses weren't announced, after the server restarted** (a resumed connection has no contact list), or when contacts were added while connected. The list is read again whenever the app comes alive, and every minute.
 - **Fix: statuses reached nobody** ("audience=0 requested=1") when the poster's contacts weren't saved here. The people their phone sends a status to are saved as their contacts now. People who blocked the poster are left out.
 - **Fix: "last seen: my contacts"** went by who has me as a contact, not by my contacts, and failed for someone not connected.

@@ -275,11 +275,7 @@ public class Server {
         this.syncNode = new SyncNode(connectionPool,  config, metrics, registry, new SyncChangeLog(connectionPool,  new CounterRowSequencer()), new ProfileStore());
 
         streammessenger.muc.GroupRepository groupRepo = new streammessenger.muc.GroupRepository(connectionPool);
-        streammessenger.muc.GroupService groups = new streammessenger.muc.GroupService(groupRepo, deliveryService, registry, (a,b) -> {
-            logger.info("GROUP OFFLINE NOTIFIER CALLED");
-            logger.info("USER ID IS: "+a);
-            logger.info("KIND IS: "+b);
-        }, (userId) -> {
+        streammessenger.muc.GroupService groups = new streammessenger.muc.GroupService(groupRepo, deliveryService, registry, offlineNotifier, (userId) -> {
             //logger.info("PROFILE VERSION FETCHED CALLED FOR USER: "+userId);
             return 1;
         },

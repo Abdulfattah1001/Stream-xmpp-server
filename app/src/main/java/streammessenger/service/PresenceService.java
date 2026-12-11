@@ -49,6 +49,10 @@ public final class PresenceService {
                 if (s.isAuthenticated() && s.getUid() != null) online.add(s.getUid());
             }
             if (!online.isEmpty()) db.touchLastSeen(online);
+            // Contacts added since they connected: start telling them about those people now, not at the next connect
+            for (Session s : registry.getAllSessions()) {
+                if (s.isReady() && s.getUid() != null && !db.getContactEdges(s.getUid()).equals(registry.watchedBy(s))) onUserOnline(s);
+            }
         } catch (Exception e) {
             logger.warning("last_seen heartbeat failed: " + e.getMessage());
         }
@@ -62,6 +66,7 @@ public final class PresenceService {
         var f = pendingOffline.remove(uid);
         if (f != null) f.cancel(false);                        // reconnected within grace: nobody ever saw "offline"
 
+        registry.watch(s, db.getContactEdges(uid));
         broadcast(uid, "<presence from='" + jid(uid) + "'/>");  // tell watchers
 
         // probe: tell THIS session about each contact, one batched query
@@ -127,7 +132,7 @@ public final class PresenceService {
         }
         return switch (p.lastSeenVisibility()) {
             case "everyone" -> true;
-            case "contacts" -> registry.isContactOf(ownerUid, viewerUid);  // viewer has owner in contact_edges
+            case "contacts" -> db.getContactEdges(ownerUid).contains(viewerUid);  // the owner has the viewer in their contacts
             default         -> false;
         };
     }

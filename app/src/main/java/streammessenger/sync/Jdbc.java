@@ -28,9 +28,8 @@ public final class Jdbc {
                 try{
                     c.rollback();
                 }catch (SQLException ignored){}
-                try{ c.setAutoCommit(true); } catch (SQLException ignored) {}
-                c.close();
             }
+            c.close();      // also after a commit: this used to leak a connection per profile change
         }
     }
 

@@ -23,19 +23,33 @@ public final class GroupRepository {
     public record SnapMember(String userId, String role, long joinedGseq, long profileVersion) {}
     public record CursorRow(String groupId, String userId, long acked, long read) {}
     private final ConnectionPool pool;
-    public GroupRepository(ConnectionPool p) { this.pool = p; ensureLinkTable(); }
+    public GroupRepository(ConnectionPool p) { this.pool = p; ensureTables(); }
 
     // ------------------------------------------------------------------ invite links
     // The old system's links (group_invite_links) belong to the old `groups` tables, so they never worked for these
     // groups: an admin here isn't one there, and joining by link never made you a member here.
 
-    private void ensureLinkTable() {
+    private void ensureTables() {
         try (Connection c = pool.getConnection(); var st = c.createStatement()) {
+            // Without these, binding fails and the user is disconnected: nothing is delivered to them, chats included
+            st.execute("CREATE TABLE IF NOT EXISTS group_info (group_id VARCHAR(40) NOT NULL PRIMARY KEY, name VARCHAR(100) NOT NULL, "
+                    + "description VARCHAR(512) NULL, avatar_ref VARCHAR(200) NULL, "
+                    + "send_policy ENUM('all','admins') NOT NULL DEFAULT 'all', edit_policy ENUM('all','admins') NOT NULL DEFAULT 'admins', "
+                    + "join_policy ENUM('invite','link','approval') NOT NULL DEFAULT 'invite', info_version INT NOT NULL DEFAULT 1, "
+                    + "epoch INT NOT NULL DEFAULT 1, head_gseq BIGINT NOT NULL DEFAULT 0, log_floor BIGINT NOT NULL DEFAULT 0, "
+                    + "member_count SMALLINT NOT NULL DEFAULT 0)");
+            st.execute("CREATE TABLE IF NOT EXISTS group_member (group_id VARCHAR(40) NOT NULL, user_id VARCHAR(32) NOT NULL, "
+                    + "role ENUM('member','admin') NOT NULL DEFAULT 'member', joined_gseq BIGINT NOT NULL, left_gseq BIGINT NULL, "
+                    + "acked_gseq BIGINT NOT NULL DEFAULT 0, read_gseq BIGINT NOT NULL DEFAULT 0, muted_until TIMESTAMP NULL, "
+                    + "PRIMARY KEY (group_id, user_id), KEY idx_user (user_id, left_gseq))");
+            st.execute("CREATE TABLE IF NOT EXISTS group_log (group_id VARCHAR(40) NOT NULL, gseq BIGINT NOT NULL, event_id VARCHAR(64) NOT NULL, "
+                    + "sender_id VARCHAR(32) NOT NULL, kind ENUM('msg','system') NOT NULL, epoch INT NOT NULL, payload MEDIUMBLOB NOT NULL, "
+                    + "created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), PRIMARY KEY (group_id, gseq), UNIQUE KEY uq_evt (group_id, event_id))");
             st.execute("CREATE TABLE IF NOT EXISTS group_link (token VARCHAR(64) NOT NULL PRIMARY KEY, group_id VARCHAR(64) NOT NULL, "
                     + "created_by VARCHAR(64) NOT NULL, created_at BIGINT NOT NULL, revoked_at BIGINT NULL, KEY idx_group_link_group (group_id))");
             st.execute("CREATE TABLE IF NOT EXISTS group_device_cursor (group_id VARCHAR(64) NOT NULL, device_key VARCHAR(64) NOT NULL, "
                     + "acked_gseq BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (device_key, group_id))");
-        } catch (SQLException e) { logger.warning("group_link table not created: " + e.getMessage()); }
+        } catch (SQLException e) { logger.severe("group tables not created, users can't connect without them: " + e.getMessage()); }
     }
 
     /** The group's current link token, or null. */

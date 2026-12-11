@@ -127,8 +127,8 @@ public class BlockHandler implements StanzaHandler {
             if (s == origin) continue;
             StringBuilder items = new StringBuilder();
             targets.forEach(j -> items.append("<item jid='").append(escapeXml(j)).append("'/>"));
-            s.writeXML(String.format("<iq type='set'><%s xmlns='%s'>%s</%s></iq>",
-                    action, BLOCK_NS, items, action));
+            s.writeXML(String.format("<iq type='set' id='%s'><%s xmlns='%s'>%s</%s></iq>",
+                    java.util.UUID.randomUUID(), action, BLOCK_NS, items, action));
         }
     }
 

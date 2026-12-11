@@ -56,14 +56,12 @@ public class SyncWorker implements Runnable{
     /**
      * Local wake-up after a commit of a profile change.
      */
-    public void  hint(long seq) { System.out.println("Hint called ..."); if(wake.availablePermits() == 0) wake.release(); }
+    public void  hint(long seq) { if(wake.availablePermits() == 0) wake.release(); }
 
     private boolean pollOnce() throws SQLException {
         long now = System.nanoTime();
         metrics.workerPolls();
         List<Change> rows = log.readAfter(tracker.lowWatermark(), 500);
-
-        logger.info("Poll size is: "+rows.size());
 
         if(rows.isEmpty()) {
             tracker.expire(now);
@@ -91,8 +89,10 @@ public class SyncWorker implements Runnable{
     private void dispatch(Collection<Change> changes) {
         for(Change ch : changes) {
             if(changeObserver  != null) changeObserver.accept(ch);
-            for(Session s : registry.interestedIn(ch.userId())){
-                if(s.getUid().equals(ch.userId())) continue;
+            // The user's contacts, and the user's own devices
+            java.util.Set<Session> told = new java.util.HashSet<>(registry.interestedIn(ch.userId()));
+            told.addAll(registry.readySessions(ch.userId()));
+            for(Session s : told){
                 logger.info("Notifying user: "+s.getUid());
                 s.invalidate(ch.userId(), ch.version(), ch.seq());
             }
@@ -107,7 +107,7 @@ public class SyncWorker implements Runnable{
                 boolean more = pollOnce();
                 backOff = 5000L;
                 if(!more){
-                    wake.tryAcquire(5000L, TimeUnit.SECONDS);
+                    wake.tryAcquire(5, TimeUnit.SECONDS);   // the web API adds changes without a hint
                     wake.drainPermits();
                 }
             }catch (InterruptedException exception){

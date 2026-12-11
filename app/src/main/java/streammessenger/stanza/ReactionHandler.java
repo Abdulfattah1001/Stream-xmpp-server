@@ -187,7 +187,7 @@ public final class ReactionHandler implements StanzaHandler {
                 escapeXml(req.reaction())
         );
 
-        registry.getByContactId(req.to()+"@localhost").ifPresentOrElse(s -> s.writeXML(notification), () -> {
+        registry.bestReadySession(extractUserId(req.to())).ifPresentOrElse(s -> s.writeXML(notification), () -> {
             logger.info("The receiver of the reaction is offline, caching");
             // TODO: Save the reaction into the offline_message for the receiver
         });

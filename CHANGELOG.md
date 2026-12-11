@@ -4,6 +4,17 @@ All notable changes to this project are documented here
 
 ## [Unreleased] - group chat (branch `muc-patches`; revert point: tag `pre-muc-patches-2026-12-04`)
 
+- **Fix: contacts stayed "offline", and their photo, about and statuses weren't announced, after the server restarted** (a resumed connection has no contact list), or when contacts were added while connected. The list is read again whenever the app comes alive, and every minute.
+- **Fix: statuses reached nobody** ("audience=0 requested=1") when the poster's contacts weren't saved here. The people their phone sends a status to are saved as their contacts now. People who blocked the poster are left out.
+- **Fix: "last seen: my contacts"** went by who has me as a contact, not by my contacts, and failed for someone not connected.
+- **Fix: removing a reaction** reached the other person only on a server whose domain is `localhost`.
+- **Fix: nobody could stay connected on a server without the group tables.** `group_info`, `group_member` and `group_log` were only made by hand. They're created at startup now.
+- **Retry requests** (`to_dev`) reach only the device that sent the message, and name the one asking.
+- **Typing notices** reach every device of the recipient, once each, and never the sender's own. Receipts for one's own messages are dropped.
+- **Notes to self** go to the sender's other devices only, with no push.
+- **`device_sync` messages** go only to the sender's own other devices, never to anybody else.
+- **Fix: profile changes reached contacts late or never.** The change log was polled every 5000 s (now 5 s), each update leaked a database connection, and the user's own other sessions weren't told. `profile-get` always answers, `profile-sync since=N` lists what changed, and publishing gets a reply.
+- **Status and block notices reach every session** of a user; pushed block IQs have an id (the app crashed without one).
 - **Push content from a linked device names the device** (`slot~ciphertext`), so the receiving phone decrypts it with the right session.
 - **A phone that's been logged out is disconnected within 5 seconds** (`RevokedLoginSweeper`), so an account is only in use on one main phone. It can't come back through stream resume either: resume skipped sign-in and only needed the stream id, so it now re-checks the login.
 - **Fix: a database error during login signed the user out of the app** (it looked like a wrong password). The connection is now just closed and the app retries.

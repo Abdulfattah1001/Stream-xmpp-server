@@ -185,7 +185,7 @@ public final class StatusHandler implements StanzaHandler {
                 + "<from>" + escapeXml(ownerJid) + "</from><status_id>" + escapeXml(statusId) + "</status_id>"
                 + "</status-notification></message>";
         for (String jid : jids) {
-            registry.getByContactId(jid).ifPresent(s -> { if (s.isAuthenticated()) s.writeXML(note); });
+            for (Session s : registry.getSessionsByContactId(jid)) s.writeXML(note);      // all of their devices
         }
     }
 

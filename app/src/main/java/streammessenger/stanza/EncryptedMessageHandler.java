@@ -480,6 +480,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
 
 
         for (DeviceCopy copy : parsed.copies()) {
+            if (OWN_DEVICES.equals(parsed.msgType()) && !copy.user().equals(sender.getUid())) continue;
             boolean theirs = copy.user().equals(bareUid(toRaw)), mine = copy.user().equals(sender.getUid());
             if (!theirs && !mine) continue;
             if (copy.slot() == 1 ? !mine || sender.getSlot() == 1 : !delivery.linkedSlots(copy.user()).contains(copy.slot())) continue;
@@ -487,6 +488,16 @@ public final class EncryptedMessageHandler implements StanzaHandler {
             delivery.enqueueTo(copy.user(), copy.slot(), sender.getUid(), messageId, "chat",
                     buildEncryptedStanza(messageId, sender.getUid(), sender.getSlot(), toRaw, type, parsed, copy.content()));
         }
+        // Only for the sender's own other devices, which the copies above were for
+        if (OWN_DEVICES.equals(parsed.msgType())) { sendServerReceipt(sender, messageId); return; }
+
+        // Nothing for the recipient's main phone: a note to self from my main phone, or a resend to one linked device ("-")
+        boolean toSelf = bareUid(toRaw).equals(sender.getUid());
+        if (toSelf && sender.getSlot() == 1 || parsed.encryptedContent() != null && "-".equals(parsed.encryptedContent().strip())) {
+            sendServerReceipt(sender, parsed.isDeleted() ? parsed.deletedMessageId() : parsed.replaceId() != null ? parsed.replaceId() : messageId);
+            return;
+        }
+
         String stanza = buildEncryptedStanza(messageId, sender.getUid(), sender.getSlot(), toRaw, type, parsed, parsed.encryptedContent());       // include iv + <delay stamp=now>
 
         if (!delivery.enqueueTo(toRaw, 1, sender.getUid(), messageId, "chat", stanza)) {
@@ -506,12 +517,15 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         } else {
             // Normal message stanza
             sendServerReceipt(sender, messageId);
-            notifyIfAway(toRaw, sender.getUid(), sender.getSlot(), messageId, parsed);
+            if (!toSelf) notifyIfAway(toRaw, sender.getUid(), sender.getSlot(), messageId, parsed);
         }
     }
 
+    /** What one of the sender's devices tells the others (settings, read chats, statuses...). Never goes to anybody else. */
+    private static final String OWN_DEVICES = "device_sync";
+
     /** Hidden 1:1 types: handled silently by the app, never worth waking a phone for. */
-    private static final java.util.Set<String> SILENT_TYPES = java.util.Set.of("status_key", "poll_vote", "status_like");
+    private static final java.util.Set<String> SILENT_TYPES = java.util.Set.of("status_key", "poll_vote", "status_like", OWN_DEVICES);
 
     /**
      * Push for a new 1:1 message when the recipient can't get it live: no ready session, or a session
@@ -559,11 +573,23 @@ public final class EncryptedMessageHandler implements StanzaHandler {
     }
 
     private void handleRetryMessage(ParsedMessage p, Session sender, String toContactId, String messageId) {
+        // Only the device that encrypted it can send it again, and only the one asking needs it
         String xml = String.format("""
                     <message id='%s' from='%s' to='%s'>
-                        <retry xmlns='urn:xmpp:e2ee:0' id='%s'/>
+                        <retry xmlns='urn:xmpp:e2ee:0' id='%s' dev='%d'/>
                     </message>
-                    """, messageId, sender.getUid(), toContactId, p.retry());
+                    """, escapeXml(messageId), sender.getUid(), escapeXml(toContactId), escapeXml(p.retry()), sender.getSlot());
+        int dev = p.retryDevice();
+        if (dev > 1) {
+            if (!delivery.linkedSlots(bareUid(toContactId)).contains(dev)) return;   // unlinked since
+            delivery.enqueueTo(toContactId, dev, sender.getUid(), messageId, "chat", xml);
+            return;
+        }
+        if (dev == 1) {
+            delivery.enqueueTo(toContactId, 1, sender.getUid(), messageId, "chat", xml);
+            return;
+        }
+        // An older app, which doesn't say
         if(!delivery.enqueue(toContactId, sender.getUid(), messageId, "chat", xml)) {
             logger.info("Retry message to be retried");
             return;
@@ -577,6 +603,11 @@ public final class EncryptedMessageHandler implements StanzaHandler {
      */
     private void routeReceipt(ParsedMessage p, Session sender, String toRaw, String stanzaId) {
         if (p.receiptId() == null || p.receiptId().isBlank()) return;
+        if (bareUid(toRaw).equals(sender.getUid())) {            // a note to self needs no receipt
+            if (stanzaId != null && !stanzaId.isBlank()) sendServerReceipt(sender, stanzaId);
+            return;
+        }
+        // To every device of the message's sender: each shows the same ticks, whichever of them sent it.
         String queueId = "rcpt:" + p.receiptType() + ":" + p.receiptId();
         // Deterministic ids: a resent receipt replaces the queued one, and the recipient sees the same id
         String xml = "<message id='" + escapeXml("rcpt-" + p.receiptType() + "-" + p.receiptId()) + "' from='" + escapeXml(sender.getUid())
@@ -611,14 +642,10 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                 CHAT_NS
         );
 
-        logger.info("Routing chat state " + parsed.chatState() + " from "+sender.getUid() + " to user "+toContactId);
-        registry.bestReadySession(toContactId).ifPresent(s -> {
-            if(s.isAuthenticated()) s.writeXML(stanza);
-        });
-
-        registry.getByUserId(toContactId).ifPresent(s -> {
-            if(s.isAuthenticated()) s.writeXML(stanza);
-        });
+        String to = bareUid(toContactId);
+        if (to.equals(sender.getUid())) return;                  // a note to self: nobody is waiting to see it typed
+        // Every device they're using. (Before: the most recent one, twice.)
+        for (Session s : registry.readySessions(to)) if (s.isAuthenticated()) s.writeXML(stanza);
     }
 
     // =========================================================================
@@ -724,6 +751,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         long callDuration        = 0L;
         long startedAt           = 0L;
         String retry             = null;
+        int retryDevice          = 0;       // which of the sender's devices encrypted it; 0 = not said
         java.util.List<DeviceCopy> copies = new java.util.ArrayList<>();
 
         try {
@@ -862,6 +890,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                     } else if("retry".equals(name)) {
                         logger.info("KEY CHANGE OR MIM ATTACK");
                         retry = getAttr(child, "id");
+                        try { retryDevice = Integer.parseInt(getAttr(child, "to_dev")); } catch (NumberFormatException ignored) {}
                     }
                 }
 
@@ -879,7 +908,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                 mimeType, replyToId,
                 receiptType, receiptId, chatState,
                 replaceId, deletedId, isCall, callAction,  roomName,
-                callId, callDuration, startedAt, retry, copies
+                callId, callDuration, startedAt, retry, retryDevice, copies
         );
     }
 
@@ -1020,6 +1049,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
             long callDuration,
             long startedAt,
             String retry,
+            int retryDevice,
             java.util.List<DeviceCopy> copies
     ) {
         boolean isReceiptOnly() {

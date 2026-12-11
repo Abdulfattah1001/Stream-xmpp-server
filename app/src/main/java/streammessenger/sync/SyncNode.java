@@ -31,8 +31,10 @@ public class SyncNode implements AutoCloseable {
         this.changeLog = log;
         this.worker = new SyncWorker(registry, metrics, log, c -> {});
         this.updateService = new UpdateService(connectionPool, profileStore, changeLog, metrics, worker::hint);
-        this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {Thread t = new Thread("sync-scheduler"); t.setDaemon(true); t.start(); return t; });
+        this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, "sync-scheduler"); t.setDaemon(true); return t; });
     }
+
+    public SyncChangeLog changeLog() { return changeLog; }
 
     public UpdateService getProfileUpdateService() {
         return updateService;

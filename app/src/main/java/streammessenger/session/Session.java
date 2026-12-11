@@ -200,7 +200,7 @@ public class Session {
 
     /** Identifies traffic that can be safely dropped while the client is backgrounded */
     private static boolean deferrable(String xml) {
-        return xml.startsWith("<presence") || xml.contains("urn:xmpp:profile-sync:1")
+        return xml.startsWith("<presence")
                 || xml.contains("http://jabber.org/protocol/chatstates");
     }
 

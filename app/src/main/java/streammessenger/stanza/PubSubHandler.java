@@ -60,42 +60,17 @@ public class PubSubHandler implements StanzaHandler {
             return;
         }
 
-        if(p.displayStatus() != null) {
-            ProfileMutation mutation = ProfileMutation.statusText(p.displayStatus());
-            try {
-                UpdateService updateService = syncNode.getProfileUpdateService();
-                UpdateService.UpdateResult result = updateService.update(session.getUid(), null, mutation);
-                logger.info("Updated result is: "+result.profile().statusText());
-            } catch (SQLException e) {
-                logger.info("Error occurred updating user display status: "+e.getMessage());
-            }
-        }
-
-        if(p.displayName()  != null) {
-            logger.info("Updating Display name");
-            ProfileMutation mutation = ProfileMutation.displayName(p.displayName());
-            try {
-                UpdateService updateService = syncNode.getProfileUpdateService();
-                UpdateService.UpdateResult result = updateService.update(session.getUid(), null, mutation);
-                logger.info("Update result is: "+result.profile().displayName());
-            } catch (SQLException e) {
-                logger.info("Error occurred updating user display status: "+e.getMessage());
-            }
-        }
-
-        if(p.avatarUrl() != null) {
-            logger.info("Updating avatar url: ");
-            ProfileMutation mutation = ProfileMutation.avatarUrl(p.avatarUrl());
-            try {
-                UpdateService updateService = syncNode.getProfileUpdateService();
-                UpdateService.UpdateResult result = updateService.update(session.getUid(), null, mutation);
-                logger.info("Successfully updated the avatar url: "+result.profile().avatarUrl());
-            } catch (SQLException e) {
-                logger.info("Error occurred updating user display status: "+e.getMessage());
-            }
+        UpdateService service = syncNode.getProfileUpdateService();
+        try {
+            if (p.displayStatus() != null) service.update(session.getUid(), null, ProfileMutation.statusText(p.displayStatus()));
+            if (p.displayName() != null) service.update(session.getUid(), null, ProfileMutation.displayName(p.displayName()));
+            if (p.avatarUrl() != null) service.update(session.getUid(), null, ProfileMutation.avatarUrl(p.avatarUrl()));
+            session.writeXML("<iq type='result' id='" + escapeXml(iqId) + "'/>");
+        } catch (SQLException | RuntimeException e) {
+            logger.warning("profile not updated: " + e);
+            sendError(session, iqId, "internal-server-error");
         }
     }
-
 
     public void handleGet(StartElement element, XMLEventReader reader, Session session) throws XMLStreamException {
         String id = getAttr(element, "id");
@@ -109,61 +84,21 @@ public class PubSubHandler implements StanzaHandler {
 
                     if("profile-get".equals(name)) {
                         String uid = getAttr(se, "user");
-                        int have = Integer.parseInt(Objects.requireNonNull(getAttr(se, "have")));
-                        logger.info("The version the user have is: "+have);
-                        Profile profile = syncNode.getProfileUpdateService().fetchProfile(uid);
-                        // If the version fetched is less than or equal to the client
-                        // version, then the server is behind, so no get is done
-                        // TODO: To be extended for list of users later
-                        if(profile.version() <= have) {
-                            logger.info("Version has changed");
-                        } else {
-                            // TODO: To be refined later into StringBuilder to prevent sending a null values to the client
-                            String xml = String.format("""
-                                <iq type='result' id='%s'>
-                                    <profiles xmlns='%s'>
-                                        <profile user='%s' version='%d' updated='%d'>
-                                            <display-status>%s</display-status>
-                                            <display-name>%s</display-name>
-                                            <username>%s</username>
-                                            <avatar-url>%s</avatar-url>
-                                        </profile>
-                                    </profiles>
-                                </iq>
-                                """, UUID.randomUUID(), "urn:xmpp:profile-sync:1",
-                                    profile.userId(), profile.version(), System.currentTimeMillis(),
-                                    profile.statusText(), profile.displayName(), profile.username(),
-                                    profile.avatarUrl());
-                            session.writeXML(xml);
-                        }
+                        Profile profile = uid == null ? null : syncNode.getProfileUpdateService().fetchProfile(uid);
+                        session.writeXML("<iq type='result' id='" + escapeXml(id) + "'>"
+                                + (profile == null ? "" : "<profiles xmlns='" + PROFILE_SYNC_NS + "'>" + profileXml(profile) + "</profiles>")
+                                + "</iq>");
                     }
 
-                    /*if("profile-sync".equals(name)) {
-                        long seq = Long.parseLong(Objects.requireNonNull(getAttr(se, "since")));
-                        logger.info("sync since seq: "+seq);
-                        Set<String> contacts = db.getContactEdges(session.getUid());
-
-                        try{
-                            Connection connection = pool.getConnection();
-                            List<Version>  changed = profileUpdateServices.latestSince(connection, seq, contacts);
-
-                            StringBuilder builder = new StringBuilder(128 + changed.size() * 80);
-                            builder.append(String.format("<message id='%s'>", UUID.randomUUID()))
-                                    .append("<profile-invalidate xmlns='urn:xmpp:profile-sync:1'>");
-                            for(Version v: changed) {
-                                builder.append("<item user=\"").append(escapeXml(v.userId())).append("\" version=\"").append(v.version()).append("\" seq=\"").append(1).append("\"/>");
-                            }
-                            builder.append("</profile-invalidate>");
-                            builder.append("</message>");
-
-                            String xml = builder.toString();
-                            session.writeXML(xml);
-                            connection.commit();
-                        } catch (SQLException e) {
-                            logger.info("Error occurred getting latest version: "+e.getMessage());
-                            throw new RuntimeException(e);
-                        }
-                    }*/
+                    // After connecting: whose profile changed while this device was away
+                    if("profile-sync".equals(name)) {
+                        long since = number(getAttr(se, "since"));
+                        long now = syncNode.changeLog().maxSeq();
+                        Set<String> people = new java.util.HashSet<>(db.getContactEdges(session.getUid()));
+                        people.add(session.getUid());
+                        for (Version v : syncNode.changeLog().latestSince(since, people)) session.invalidate(v.userId(), v.version(), now);
+                        session.writeXML("<iq type='result' id='" + escapeXml(id) + "'/>");
+                    }
                 }
             }catch(SQLException exception){
                 logger.info("Exception occurred: handleGet "+exception.getMessage());
@@ -173,6 +108,19 @@ public class PubSubHandler implements StanzaHandler {
                 break;
             }
         }
+    }
+
+    /** An empty element means the field was cleared. */
+    private String profileXml(Profile p) {
+        return "<profile user='" + escapeXml(p.userId()) + "' version='" + p.version() + "' updated='" + System.currentTimeMillis() + "'>"
+                + "<display-status>" + escapeXml(p.statusText()) + "</display-status>"
+                + "<display-name>" + escapeXml(p.displayName()) + "</display-name>"
+                + "<username>" + escapeXml(p.username()) + "</username>"
+                + "<avatar-url>" + escapeXml(p.avatarUrl()) + "</avatar-url></profile>";
+    }
+
+    private static long number(String s) {
+        try { return Long.parseLong(s); } catch (NumberFormatException e) { return 0; }
     }
 
     private ParsedProfileMetadata parsedProfileMetadata(XMLEventReader reader){
@@ -191,20 +139,16 @@ public class PubSubHandler implements StanzaHandler {
                     String name     = se.getName().getLocalPart();
                     String ns =     se.getName().getNamespaceURI();
 
-                    if("avatar_url".equals(name)){ avatarUrl = readText(reader); }
+                    if("avatar_url".equals(name)){ avatarUrl = readText(reader); depth--; }
 
-                    if("display_name".equals(name)) { displayName = readText(reader); }
+                    if("display_name".equals(name)) { displayName = readText(reader); depth--; }
 
-                    if("display_status".equals(name)) { displayStatus = readText(reader); }
+                    if("display_status".equals(name)) { displayStatus = readText(reader); depth--; }
 
-                    if("bio".equals(name)) { bio = readText(reader); }
+                    if("bio".equals(name)) { bio = readText(reader); depth--; }
                 }
 
                 if(event.isEndElement()) depth--;
-                if(event.isEndElement() && event.asEndElement().getName().getLocalPart().equals("pubsub") ||
-                        event.isEndElement() && event.asEndElement().getName().getLocalPart().equals("iq")){
-                    break;
-                }
             }
         }catch(XMLStreamException e){
             logger.warning("parsedProfileMetadata error: "+e.getMessage());

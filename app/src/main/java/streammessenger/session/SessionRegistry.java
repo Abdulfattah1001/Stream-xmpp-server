@@ -138,7 +138,7 @@ public final class SessionRegistry {
                 // Re-register this new session instance into the interest map for each contact
                 for (String targetUid : watchedContacts) {
                     //interest.computeIfAbsent(targetUid, k -> ConcurrentHashMap.newKeySet()).add(session);
-                    interest.computeIfAbsent(targetUid, k -> ConcurrentHashMap.newKeySet()).add(targetUid);
+                    interest.computeIfAbsent(targetUid, k -> ConcurrentHashMap.newKeySet()).add(userId);
                 }
                 logger.info("Re-linked " + watchedContacts.size() + " watched contacts for resumed session.");
             } else {
@@ -191,6 +191,19 @@ public final class SessionRegistry {
             interest.computeIfAbsent(targetUid, k -> ConcurrentHashMap.newKeySet()).add(watcherUid);
         }
     }
+
+    /**
+     * What this session hears about: these people's presence, profile and statuses. Called each time the app comes
+     * alive, because a resumed stream after a server restart has no list in memory, and contacts change.
+     */
+    public void watch(Session s, Set<String> contacts) {
+        register(s, contacts);
+        Set<String> w = ConcurrentHashMap.newKeySet();
+        w.addAll(contacts);
+        watching.put(s.getSessionId(), w);
+        watching.put(s.getUid(), w);
+    }
+
     public List<Session> readySessions(String uid) {
         return byUserIds.getOrDefault(uid, Set.of()).stream()
                 .filter(Session::isReady)

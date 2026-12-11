@@ -24,7 +24,7 @@ public class GapTracker {
 
     synchronized long lowWatermark() { return lw; }
 
-    synchronized boolean isDone(long seq) { return seq < lw || done.contains(seq); }
+    synchronized boolean isDone(long seq) { return seq <= lw || done.contains(seq); }
 
     synchronized void markDonw(long seq) {
         if(seq <= lw) return;
@@ -46,7 +46,7 @@ public class GapTracker {
         Iterator<Map.Entry<Long, Long>> it = gapFirstSeenNanos.entrySet().iterator();
         while(it.hasNext()) {
             Map.Entry<Long, Long> e = it.next();
-            if(nowNanos - e.getValue() >= gapTimeoutNanos) { done.add(e.getValue()); it.remove(); }
+            if(nowNanos - e.getValue() >= gapTimeoutNanos) { done.add(e.getKey()); it.remove(); }
         }
         advance();
     }

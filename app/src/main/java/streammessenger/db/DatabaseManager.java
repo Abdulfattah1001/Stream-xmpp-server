@@ -1157,6 +1157,44 @@ public final class DatabaseManager {
         return notes;
     }
 
+    /**
+     * The owner's phone named these people as contacts (a status is sent to them): save the ones it hadn't told us about.
+     * Their phone book may have been uploaded when saving it failed; without this they'd get nothing until it's sent again.
+     */
+    public void addContactEdges(String ownerUid, Collection<String> contactUids) {
+        Set<String> missing = new HashSet<>(contactUids);
+        missing.removeAll(getContactEdges(ownerUid));
+        missing.remove(ownerUid);
+        if (missing.isEmpty()) return;
+        String sql = "INSERT IGNORE INTO contact_edges (owner_user_id, contact_user_id) SELECT ?, user_id FROM users WHERE user_id = ?";
+        try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            for (String u : missing) {
+                if (u == null) continue;
+                ps.setString(1, ownerUid);
+                ps.setString(2, u);
+                ps.addBatch();
+            }
+            ps.executeBatch();
+            c.commit();
+        } catch (SQLException e) {
+            logger.warning("addContactEdges: " + e.getMessage());
+        }
+    }
+
+    /** Who has blocked this user. */
+    private Set<String> whoBlocked(String uid) {
+        Set<String> out = new HashSet<>();
+        try (Connection c = pool.getConnection();
+             PreparedStatement ps = c.prepareStatement("SELECT owner_user_id FROM blocked_users WHERE blocked_user_id = ?")) {
+            ps.setString(1, uid);
+            try (ResultSet rs = ps.executeQuery()) { while (rs.next()) out.add(rs.getString(1)); }
+            c.commit();
+        } catch (SQLException e) {
+            logger.warning("whoBlocked: " + e.getMessage());
+        }
+        return out;
+    }
+
     public Set<String> getContactEdges(String uid) {
         Set<String> contacts = new HashSet<>();
         try(Connection connection = pool.getConnection()){
@@ -2971,7 +3009,9 @@ public final class DatabaseManager {
      */
     public List<String> insertEncryptedStatus(String statusId, String ownerUserId, String ciphertext,
                                               Collection<String> requestedAudience, long ttlMs) {
+        addContactEdges(ownerUserId, requestedAudience);
         Set<String> contacts = getContactEdges(ownerUserId);
+        contacts.removeAll(whoBlocked(ownerUserId));
         List<String> audience = new ArrayList<>();
         for (String u : requestedAudience) {
             if (u != null && !u.equals(ownerUserId) && contacts.contains(u) && !audience.contains(u)) audience.add(u);

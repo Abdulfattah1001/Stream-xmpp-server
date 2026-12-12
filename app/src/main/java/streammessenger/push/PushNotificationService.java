@@ -70,17 +70,35 @@ public final class PushNotificationService {
 
     public static PushNotificationService getInstance() { return instance; }
 
+    /**
+     * FCM login. Preferred: the whole service account JSON, so its email, key and key id always belong together:
+     * FIREBASE_CREDENTIALS (a file path) or FIREBASE_SERVICE_ACCOUNT_B64 (the JSON, base64, as the web API takes it).
+     * Fallback: client_email from the properties file with PRIVATE_KEY from the environment, which breaks with
+     * "Invalid JWT Signature" if the two don't belong to the same key.
+     * Checked at start: a key Google refuses is reported here, not on the first push.
+     */
     private static FirebaseMessaging initFcm(String projectId, String clientEmail, String privateKeyPem) {
-        if (projectId == null || clientEmail == null || privateKeyPem == null || privateKeyPem.isBlank()) {
-            logger.severe("Push disabled: FCM project id, client email or PRIVATE_KEY is missing");
-            return null;
-        }
+        if (projectId == null) { logger.severe("Push disabled: FCM project id is missing"); return null; }
         try {
-            // Env vars often hold the PEM with literal "\n"
-            String pem = privateKeyPem.replace("\\n", "\n");
-            GoogleCredentials credentials = ServiceAccountCredentials.fromPkcs8(
-                    null, clientEmail, pem, null,
-                    List.of("https://www.googleapis.com/auth/firebase.messaging"));
+            GoogleCredentials credentials = serviceAccount();
+            if (credentials == null) {
+                if (clientEmail == null || privateKeyPem == null || privateKeyPem.isBlank()) {
+                    logger.severe("Push disabled: set FIREBASE_CREDENTIALS (service account JSON file) or FIREBASE_SERVICE_ACCOUNT_B64");
+                    return null;
+                }
+                // Env vars often hold the PEM with literal "\n"
+                credentials = ServiceAccountCredentials.fromPkcs8(null, clientEmail, privateKeyPem.replace("\\n", "\n"), null, List.of());
+                logger.warning("FCM login from client_email + PRIVATE_KEY; prefer FIREBASE_CREDENTIALS so they can't mismatch");
+            }
+            credentials = credentials.createScoped(List.of("https://www.googleapis.com/auth/firebase.messaging"));
+            String email = credentials instanceof ServiceAccountCredentials sa ? sa.getClientEmail() : "?";
+            try {
+                credentials.refreshIfExpired();
+            } catch (IOException e) {
+                // Most often "invalid_grant: Invalid JWT Signature": the key was deleted in Google Cloud, or isn't this account's
+                logger.severe("FCM login refused for " + email + ": " + e.getMessage()
+                        + " -> make a new key (Firebase console > Project settings > Service accounts) and set FIREBASE_CREDENTIALS");
+            }
             FirebaseOptions options = FirebaseOptions.builder()
                     .setCredentials(credentials)
                     .setProjectId(projectId)
@@ -88,12 +106,26 @@ public final class PushNotificationService {
             FirebaseApp app = FirebaseApp.getApps().stream()
                     .filter(a -> a.getName().equals("push")).findFirst()
                     .orElseGet(() -> FirebaseApp.initializeApp(options, "push"));
-            logger.info("Push enabled (FCM project " + projectId + ")");
+            logger.info("Push enabled (FCM project " + projectId + ", " + email + ")");
             return FirebaseMessaging.getInstance(app);
         } catch (IOException | RuntimeException e) {
             logger.severe("Push disabled: bad FCM credentials: " + e);
             return null;
         }
+    }
+
+    /** The service account JSON from FIREBASE_CREDENTIALS (path) or FIREBASE_SERVICE_ACCOUNT_B64; null if neither is set. */
+    private static GoogleCredentials serviceAccount() throws IOException {
+        String path = System.getenv("FIREBASE_CREDENTIALS");
+        if (path != null && !path.isBlank()) {
+            try (var in = new java.io.FileInputStream(path.trim())) { return ServiceAccountCredentials.fromStream(in); }
+        }
+        String b64 = System.getenv("FIREBASE_SERVICE_ACCOUNT_B64");
+        if (b64 != null && !b64.isBlank()) {
+            byte[] json = java.util.Base64.getDecoder().decode(b64.trim());
+            return ServiceAccountCredentials.fromStream(new java.io.ByteArrayInputStream(json));
+        }
+        return null;
     }
 
     // =========================================================================
@@ -128,11 +160,6 @@ public final class PushNotificationService {
         });
     }
 
-    /** Legacy entry point (stanza/CallHandler). */
-    public void sendCallNotification(String toUserId, String callerId, String callType, String callId) {
-        sendPushCallNotification(toUserId, "", callType, callId, callerId);
-    }
-
     /**
      * Incoming call. [roomName] is the Twilio room the app joins; [fromId] the caller's uid.
      * Short TTL: a call push delivered after the call is over must not ring.
@@ -163,14 +190,6 @@ public final class PushNotificationService {
 
     public void sendGroupMessageNotification(String toUserId, String groupName, String senderName, String messageType) {
         sendWake(toUserId, "group");
-    }
-
-    public void sendStatusNotification(String toUserId, String authorName) {
-        sendWake(toUserId, "status");
-    }
-
-    public void sendBlogNotification(String toUserId, String authorName, String blogTitle) {
-        sendWake(toUserId, "blog");
     }
 
     // =========================================================================

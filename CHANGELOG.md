@@ -4,6 +4,7 @@ All notable changes to this project are documented here
 
 ## [Unreleased] - group chat (branch `muc-patches`; revert point: tag `pre-muc-patches-2026-12-04`)
 
+- **Push login from one service account file; the private key is no longer written to the log.** "FCM push failed … invalid_grant: Invalid JWT Signature" came from `client_email` (properties file) and `PRIVATE_KEY` (environment) not belonging to the same live key. The server now prefers the whole service account JSON, `FIREBASE_CREDENTIALS` (file path) or `FIREBASE_SERVICE_ACCOUNT_B64`, and checks the login at start, saying what to do if Google refuses it. `PRIVATE_KEY` still works as a fallback. It used to be printed to the log at every start.
 - **`status_key_request` is a silent type** (no push), like `status_key`.
 - **`live_location` is a silent type**: live location updates (every 15 s or so while someone shares) never wake a phone with a push; it gets them when it connects.
 - **Privacy: profile sync hides a photo or About from whoever isn't allowed to see it, and groups respect "who can add me".** Creating a group with, or adding, someone who only lets their contacts add them (and doesn't have the creator in theirs) is refused with `not-allowed`. Same rules as the web API (`roster/PrivacyRules`). Last seen was already applied, but the app never sent the setting; it does now, through the web API.

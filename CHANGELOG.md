@@ -4,6 +4,7 @@ All notable changes to this project are documented here
 
 ## [Unreleased] - group chat (branch `muc-patches`; revert point: tag `pre-muc-patches-2026-12-04`)
 
+- **`screen_policy` is a silent type** (no push): someone's screenshot choice for a chat, applied by the other phone.
 - **Group messages wake phones that look online but aren't.** A member with a socket that still looked open (phone asleep, network lost) got no push for group messages, so no notification until they opened the app. Now, as for 1:1, a member whose main phone hasn't acknowledged the message after 15 s gets the wake push.
 - **Push login from one service account file; the private key is no longer written to the log.** "FCM push failed … invalid_grant: Invalid JWT Signature" came from `client_email` (properties file) and `PRIVATE_KEY` (environment) not belonging to the same live key. The server now prefers the whole service account JSON, `FIREBASE_CREDENTIALS` (file path) or `FIREBASE_SERVICE_ACCOUNT_B64`, and checks the login at start, saying what to do if Google refuses it. `PRIVATE_KEY` still works as a fallback. It used to be printed to the log at every start.
 - **`status_key_request` is a silent type** (no push), like `status_key`.

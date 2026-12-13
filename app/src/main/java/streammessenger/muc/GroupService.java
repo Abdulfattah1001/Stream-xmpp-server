@@ -304,9 +304,23 @@ public final class GroupService implements DeliveryService.ExtraPump {
         Set<String> online = new HashSet<>();
         for (Session s : ws) if (s.isReady()) online.add(s.getUid());
         long now = System.currentTimeMillis();
-        for (Member m : st.members.values())
-            if (!m.userId().equals(e.sender()) && !online.contains(m.userId()) && m.mutedUntilMs() < now)
-                offlineNotifier.accept(m.userId(), "group");               // coalesced per user (20-30s) inside the notifier
+        List<String> looksOnline = new ArrayList<>();
+        for (Member m : st.members.values()) {
+            if (m.userId().equals(e.sender()) || m.mutedUntilMs() >= now) continue;
+            if (!online.contains(m.userId())) offlineNotifier.accept(m.userId(), "group");   // coalesced per user (20-30s) inside the notifier
+            else looksOnline.add(m.userId());
+        }
+        // A phone whose socket still looks open (asleep, lost its network) doesn't acknowledge: wake it after 15 s,
+        // as 1:1 messages do. Its main phone's acknowledged position says whether it got this one.
+        if (looksOnline.isEmpty()) return;
+        long gseq = e.gseq();
+        maintainance.schedule(() -> {
+            for (String u : looksOnline)
+                if (cursors.acked(g, GroupCursors.key(u, 1), 0) < gseq) {
+                    log.info("Group " + g + " message " + gseq + " not acknowledged by " + u + " after 15 s: waking");
+                    offlineNotifier.accept(u, "group");
+                }
+        }, 15, java.util.concurrent.TimeUnit.SECONDS);
     }
 
     // ------------------------------------------------------------------ session lifecycle

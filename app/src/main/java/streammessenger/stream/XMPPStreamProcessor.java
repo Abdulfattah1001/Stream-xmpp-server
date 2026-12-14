@@ -184,7 +184,8 @@ public final class XMPPStreamProcessor {
         smHandler.onSessionDisconnect(session);
         // A connection can close before it ever logs in (TLS probe, timeout, bad auth):
         // it has no JID yet, so there is no user to mark offline.
-        if (session.getJid() != null) {
+        // Nor one that only fetched in the background: it was never shown online, and last seen stays where it was
+        if (session.getJid() != null && session.isAnnounced()) {
             presence.onSessionGone(session.getUid(), Instant.now());
         }
         delivery.onSessionClosed(session);
@@ -298,14 +299,18 @@ public final class XMPPStreamProcessor {
             case "active" -> {
                 if (CSI_NS.equals(ns)) {
                     session.setClientActive(true);
-                    presence.onUserOnline(session);
+                    if (session.isReady()) presence.onUserOnline(session);   // before that, activation does it
                 }
                 consumeElement(reader);
             }
             case "inactive" -> {
                 if (CSI_NS.equals(ns)) {
+                    // Sent before <enable/> or <resume/> by a phone fetching in the background: never announced, so
+                    // nothing to take back (and no uid yet: onSessionGone(null) threw in the map)
+                    boolean wasOnline = session.isAnnounced();
                     session.setClientActive(false);
-                    presence.onSessionGone(session.getUid(), Instant.now());
+                    session.setAnnounced(false);
+                    if (wasOnline && session.getUid() != null) presence.onSessionGone(session.getUid(), Instant.now());
                 }
                 consumeElement(reader);
             }

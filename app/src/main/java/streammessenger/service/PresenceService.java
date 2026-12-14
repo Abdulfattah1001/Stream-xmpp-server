@@ -46,12 +46,12 @@ public final class PresenceService {
         try {
             Set<String> online = new java.util.HashSet<>();
             for (Session s : registry.getAllSessions()) {
-                if (s.isAuthenticated() && s.getUid() != null) online.add(s.getUid());
+                if (s.isAuthenticated() && s.getUid() != null && s.isAnnounced()) online.add(s.getUid());   // not a phone fetching in the background
             }
             if (!online.isEmpty()) db.touchLastSeen(online);
             // Contacts added since they connected: start telling them about those people now, not at the next connect
             for (Session s : registry.getAllSessions()) {
-                if (s.isReady() && s.getUid() != null && !db.getContactEdges(s.getUid()).equals(registry.watchedBy(s))) onUserOnline(s);
+                if (s.isReady() && s.isClientActive() && s.getUid() != null && !db.getContactEdges(s.getUid()).equals(registry.watchedBy(s))) onUserOnline(s);
             }
         } catch (Exception e) {
             logger.warning("last_seen heartbeat failed: " + e.getMessage());
@@ -62,12 +62,15 @@ public final class PresenceService {
 
     /** Activation hook: first client activity after READY. */
     public void onUserOnline(Session s) {
+        // The app isn't on screen (woken by a push to fetch messages): not online. <active/> calls this again.
+        if (!s.isClientActive()) return;
         String uid = s.getUid();
         var f = pendingOffline.remove(uid);
         if (f != null) f.cancel(false);                        // reconnected within grace: nobody ever saw "offline"
 
         registry.watch(s, db.getContactEdges(uid));
         broadcast(uid, "<presence from='" + jid(uid) + "'/>");  // tell watchers
+        s.setAnnounced(true);
 
         // probe: tell THIS session about each contact, one batched query
         Set<String> contacts = registry.watchedBy(s);

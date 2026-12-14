@@ -198,6 +198,14 @@ public class Session {
     public void setClientActive(boolean active) { this.clientActive = active; }
     public boolean isClientActive() { return clientActive; }
 
+    /**
+     * Contacts were told this session is online. A phone woken by a push connects with <inactive/> first (app not on
+     * screen): it fetches messages without ever showing as online, and its coming and going doesn't move last seen.
+     */
+    private volatile boolean announced;
+    public boolean isAnnounced() { return announced; }
+    public void setAnnounced(boolean a) { this.announced = a; }
+
     /** Identifies traffic that can be safely dropped while the client is backgrounded */
     private static boolean deferrable(String xml) {
         return xml.startsWith("<presence")

@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented here
 
+## [Unreleased] - calls (branch `calls-and-usernames`; revert point: tag `pre-calls-and-usernames-2026-12-23`)
+
+- **A phone that can't ring says so.** `<reject reason='unavailable'>` (its notifications are off) tells the caller "unavailable" at once instead of 45 seconds of "Calling…", and is logged as a missed call. Ignored while another of that person's devices is connected: it may be ringing.
+
 ## [Unreleased] - group chat (branch `muc-patches`; revert point: tag `pre-muc-patches-2026-12-04`)
 
 - **A phone woken by a push no longer shows as online.** It connects with `<inactive xmlns='urn:xmpp:csi:0'/>` before `<enable/>`/`<resume/>` (app 1.0.5): `onUserOnline` skips sessions that aren't active, so contacts aren't told, and only sessions that were announced (`Session.announced`) move last seen, in the heartbeat and when they close. `<active/>` announces it as before. `<inactive/>` before login no longer calls `onSessionGone(null)` (a null key in the offline map threw). Older apps never send `<inactive/>`: nothing changes for them.

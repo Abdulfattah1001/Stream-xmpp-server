@@ -388,6 +388,13 @@ public final class EncryptedMessageHandler implements StanzaHandler {
     private void handleReject(ParsedMessage parsed, Session calleeSession) {
         CallState cs = activeCalls.get(parsed.callId());
         if (cs == null || !cs.calleeId().equals(calleeSession.getUid())) return;
+        if ("unavailable".equals(parsed.callReason())) {
+            // The phone can't ring (its notifications are off). Another device of theirs may still be ringing: let it
+            if (!"ringing".equals(cs.state()) || registry.readySessions(cs.calleeId()).stream().anyMatch(s -> s != calleeSession)) return;
+            signal(cs.callerId(), cs.calleeId(), "reject", cs.callId(), "unavailable");
+            finish(cs.callId(), "MISSED", "unavailable");
+            return;
+        }
         signal(cs.callerId(), cs.calleeId(), "reject", cs.callId(), "declined");
         finish(cs.callId(), "REJECTED", "declined");
     }
@@ -746,6 +753,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         String deletedId         = null;
         boolean isCall           = false;
         String callAction        = null;
+        String callReason        = null; // why a call is rejected
         String roomName          = null;
         String callId            = null;
         long callDuration        = 0L;
@@ -866,6 +874,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                         // The jingle child is empty here, the server populates it later on
                         callAction = "reject";
                         isCall = true;
+                        callReason = getAttr(child, "reason");
                         if (getAttr(child, "sid") != null) callId = getAttr(child, "sid");
                     }
 
@@ -908,7 +917,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                 mimeType, replyToId,
                 receiptType, receiptId, chatState,
                 replaceId, deletedId, isCall, callAction,  roomName,
-                callId, callDuration, startedAt, retry, retryDevice, copies
+                callId, callDuration, startedAt, retry, retryDevice, copies, callReason
         );
     }
 
@@ -1050,7 +1059,8 @@ public final class EncryptedMessageHandler implements StanzaHandler {
             long startedAt,
             String retry,
             int retryDevice,
-            java.util.List<DeviceCopy> copies
+            java.util.List<DeviceCopy> copies,
+            String callReason
     ) {
         boolean isReceiptOnly() {
             return receiptType != null

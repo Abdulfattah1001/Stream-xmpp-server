@@ -389,8 +389,10 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         CallState cs = activeCalls.get(parsed.callId());
         if (cs == null || !cs.calleeId().equals(calleeSession.getUid())) return;
         if ("unavailable".equals(parsed.callReason())) {
-            // The phone can't ring (its notifications are off). Another device of theirs may still be ringing: let it
-            if (!"ringing".equals(cs.state()) || registry.readySessions(cs.calleeId()).stream().anyMatch(s -> s != calleeSession)) return;
+            // The phone can't ring (its notifications are off). Another device of theirs may still be ringing: let it.
+            // By device, not session: a phone whose app was killed still has its old session here for a while
+            if (!"ringing".equals(cs.state())
+                    || registry.readySessions(cs.calleeId()).stream().anyMatch(s -> s.getSlot() != calleeSession.getSlot())) return;
             signal(cs.callerId(), cs.calleeId(), "reject", cs.callId(), "unavailable");
             finish(cs.callId(), "MISSED", "unavailable");
             return;

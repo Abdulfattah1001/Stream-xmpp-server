@@ -1,6 +1,5 @@
 package streammessenger.api;
 
-
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.*;
@@ -32,7 +31,7 @@ import streammessenger.session.SessionRegistry;
  * BOT CREATION FLOW:
  * ──────────────────
  * 1. Developer registers a bot via the API
- * 2. Server creates a bot user with a JID: bot_name@yourdomain.com
+ * 2. Server creates a bot user with a JID: bot_name@omnyrex.com
  * 3. Developer gets an API key
  * 4. Developer registers a webhook URL
  * 5. When a user messages the bot, server POSTs to webhook

@@ -21,23 +21,17 @@ public final class App {
     public static void main(String[] args) {
         Logger logger = Logger.getLogger(App.class.getName());
         configureLogging();
-
         String configPath = args.length > 0 ? args[0] : "config.properties";
-
         logger.info("Loading config from: " + configPath);
 
         try {
             ServerConfig config = ServerConfig.load(configPath);
-
-            //DatabaseMigrator.migrate(config);
 
             Server server = new Server.Builder()
                     .setPort(config.getPort())
                     .setAddress(config.getAddress())
                     .setConfig(config)
                     .build();
-
-
 
             server.start(); // Blocks until shutdown signal
 
@@ -70,7 +64,6 @@ public final class App {
                 );
             }
         });
-
         root.addHandler(handler);
     }
 }

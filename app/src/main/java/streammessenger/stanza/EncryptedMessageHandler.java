@@ -6,8 +6,6 @@ import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.events.Attribute;
 import javax.xml.stream.events.StartElement;
 import javax.xml.stream.events.XMLEvent;
-import java.util.Objects;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -156,6 +154,9 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                 t.setDaemon(true);
                 return t;
             });
+
+    /** What one of the sender's devices tells the others (settings, read chats, statuses...). Never goes to anybody else. */
+    private static final String OWN_DEVICES = "device_sync";
     private final ConcurrentHashMap<String, ScheduledFuture<?>> ringTimeout =
             new ConcurrentHashMap<>();
 
@@ -270,18 +271,14 @@ public final class EncryptedMessageHandler implements StanzaHandler {
 
     private void handelCalls(ParsedMessage parsed, String id, Session from, String toContactId) {
         String action = parsed.callAction();
-        if (action == null || parsed.callId() == null || parsed.callId().isBlank()) {
-            logger.info("Call stanza without action or sid; ignored");
-            return;
-        }
+        if (action == null || parsed.callId() == null || parsed.callId().isBlank())  return;
         switch (action) {
             case "invite"  -> handleCanInvite(parsed, id, from, toContactId);
-            case "ringing" -> handleRinging(parsed, id, from, toContactId);
-            case "accept"  -> handleCallAccept(parsed, id, from, toContactId);
+            case "ringing" -> handleRinging(parsed, from);
+            case "accept"  -> handleCallAccept(parsed, from);
             case "reject"  -> handleReject(parsed, from);
-            case "retract" -> handleEnded(parsed, id, from, toContactId);
-            case "ended", "left" -> handleEnded(parsed, id, from, toContactId);
-            default -> logger.info("Unknown call action " + action);
+            case "retract", "ended", "left" -> handleEnded(parsed, from);
+            default -> {}
         }
     }
 
@@ -308,11 +305,9 @@ public final class EncryptedMessageHandler implements StanzaHandler {
             signal(callerId, calleeId, "reject", sid, "self-busy");
             return;
         }
-        if (db.isBlocked(calleeId, callerId)) {
-            // Don't reveal the block: it just never rings
-            logger.info("Call to a user who blocked the caller: not rung");
-            return;
-        }
+
+        // Don't reveal the block: it just never rings
+        if (db.isBlocked(calleeId, callerId)) { return; }
         CallState state = new CallState(sid, callerId, callerSession.getContactId(), calleeId, "", mediaOf(parsed.roomName()), System.currentTimeMillis());
         if (isInActiveCall(calleeId)) {
             activeCalls.put(sid, state);
@@ -343,14 +338,12 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         ScheduledFuture<?> timeout = scheduler.schedule(() -> {
             CallState cs = activeCalls.get(sid);
             if (cs != null && "ringing".equals(cs.state())) {
-                logger.info("Call missed (no answer): " + sid);
                 signal(cs.callerId(), cs.calleeId(), "reject", sid, "no-answer"); // caller stops dialing
                 cancelRinging(cs, "timeout");                                     // callee stops ringing
                 finish(sid, "MISSED", "no-answer");
             }
         }, RING_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         ringTimeout.put(sid, timeout);
-        logger.info("Call initiated: SID: " + sid);
     }
 
     /**
@@ -373,17 +366,17 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         if (push != null) push.sendCallCancelled(cs.calleeId(), cs.callId(), reason);
     }
 
-    private void handleRinging(ParsedMessage parsed, String messageId, Session calleeSession, String toContactId) {
+    private void handleRinging(ParsedMessage parsed, Session calleeSession) {
         CallState cs = activeCalls.get(parsed.callId());
         if (cs == null || !cs.calleeId().equals(calleeSession.getUid())) return; // only the callee rings
         signal(cs.callerId(), cs.calleeId(), "ringing", cs.callId(), null);
     }
 
-    private void handleCallAccept(ParsedMessage parsed, String messageId, Session calleeSession, String toContactId) {
+    private void handleCallAccept(ParsedMessage parsed, Session calleeSession) {
         String sid = parsed.callId();
         CallState state = activeCalls.get(sid);
         if (state == null) {
-            // Too late (timed out or cancelled): tell the callee so its screen closes
+            // Too late (timed out or canceled): tell the callee so its screen closes
             signal(calleeSession.getUid(), calleeSession.getUid(), "retract", sid, "gone");
             return;
         }
@@ -399,7 +392,6 @@ public final class EncryptedMessageHandler implements StanzaHandler {
             if (s != calleeSession) s.writeXML("<message type='chat' from='" + escapeXml(state.callerId()) + "' id='" + UUID.randomUUID()
                     + "'><retract xmlns='" + INVITES_NS + "' reason='answered'><sid>" + escapeXml(sid) + "</sid></retract></message>");
         }
-        logger.info("Call accepted: " + sid);
     }
 
     private void handleReject(ParsedMessage parsed, Session calleeSession) {
@@ -418,8 +410,8 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         finish(cs.callId(), "REJECTED", "declined");
     }
 
-    /** Hang-up by either side. Before an answer: the caller cancelled, or the callee declined. */
-    private void handleEnded(ParsedMessage parsed, String messageId, Session who, String toContactId) {
+    /** Hang-up by either side. Before an answer: the caller canceled, or the callee declined. */
+    private void handleEnded(ParsedMessage parsed, Session who) {
         CallState cs = activeCalls.get(parsed.callId());
         if (cs == null) return; // already finished (both hung up, or timed out)
         String uid = who.getUid();
@@ -533,11 +525,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
 
         String stanza = buildEncryptedStanza(messageId, sender.getUid(), sender.getSlot(), toRaw, type, parsed, parsed.encryptedContent());       // include iv + <delay stamp=now>
 
-        if (!delivery.enqueueTo(toRaw, 1, sender.getUid(), messageId, "chat", stanza)) {
-            //TODO: sendTemporaryError(sender, messageId);       // NO server-received: the client keeps it 'queued' and retries
-            logger.info("TO BE RETRIED");
-            return;
-        }
+        if (!delivery.enqueueTo(toRaw, 1, sender.getUid(), messageId, "chat", stanza)) return;
 
         metrics.messageSent();
         // idempotent; if lost, client retries same id and gets it again
@@ -554,8 +542,6 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         }
     }
 
-    /** What one of the sender's devices tells the others (settings, read chats, statuses...). Never goes to anybody else. */
-    private static final String OWN_DEVICES = "device_sync";
 
     /** Hidden 1:1 types: handled silently by the app, never worth waking a phone for. */
     private static final java.util.Set<String> SILENT_TYPES = java.util.Set.of("status_key", "status_key_request", "poll_vote", "status_like", "note_sync", "live_location", "screen_policy", OWN_DEVICES);
@@ -595,10 +581,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                 p.deletedMessageId()
         );
 
-        if(!delivery.enqueue(toContactId, sender.getUid(), messageId, "chat", stanza)) {
-            logger.info("Deleted message to be retried");
-            return;
-        }
+        if(!delivery.enqueue(toContactId, sender.getUid(), messageId, "chat", stanza)) return;
         delivery.enqueueOwn(sender.getUid(), sender.getSlot(), messageId, "chat", stanza);
 
         metrics.messageSent();
@@ -623,10 +606,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
             return;
         }
         // An older app, which doesn't say
-        if(!delivery.enqueue(toContactId, sender.getUid(), messageId, "chat", xml)) {
-            logger.info("Retry message to be retried");
-            return;
-        }
+        if(!delivery.enqueue(toContactId, sender.getUid(), messageId, "chat", xml))  return;
         metrics.messageSent();
     }
 
@@ -888,7 +868,6 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                     }
 
                     else if("sid".equals(name) && CALL_NS.equals(ns)) {
-                        logger.info("Call namespace encountered: sid");
                         // The jingle child is empty here, the server populates it later on
                         callId = readText(reader);
                         depth--;
@@ -925,13 +904,11 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                         if (getAttr(child, "sid") != null) callId = getAttr(child, "sid");
                     }
                     else if("left".equals(name) && CALL_NS.equals(ns)) {
-                        logger.info("Left call namespace encountered");
                         // The jingle child is empty here, the server populates it later on
                         callAction = "left";
                         isCall = true;
                         if (getAttr(child, "sid") != null) callId = getAttr(child, "sid");
                     } else if("retry".equals(name)) {
-                        logger.info("KEY CHANGE OR MIM ATTACK");
                         retry = getAttr(child, "id");
                         try { retryDevice = Integer.parseInt(getAttr(child, "to_dev")); } catch (NumberFormatException ignored) {}
                     }
@@ -1147,6 +1124,5 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                     calleeId, calleeJid, callType, startedAt, newState);
         }
     }
-
     private static String bareUid(String jid) { int at = jid.indexOf('@'); return at < 0 ? jid : jid.substring(0, at); }
 }

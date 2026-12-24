@@ -255,7 +255,7 @@ public class Server {
         this.deliveryService.setLinkedDevices(db::linkedSlots);
 
         try{
-            this.authController = new AuthController(3004, this.db, firebaseTokenVerifier, sessionTokenService);
+            this.authController = new AuthController(3008, this.db, firebaseTokenVerifier, sessionTokenService);
         } catch (IOException e) {
             throw new RuntimeException(e); //Intentional pass through
         }

@@ -49,7 +49,6 @@ public final class ServerConfig {
     private final String twilioApiKey;
     private final String twilioApiSecret;
     private final String clientEmail;
-    private final String privateKey;
     // When true, connections from a trusted proxy must carry a PROXY protocol header,
     // from which the real client IP is taken (FINDINGS #4).
     private final boolean proxyProtocolEnabled;
@@ -83,7 +82,7 @@ public final class ServerConfig {
         this.twilioAccountSid   = b.twilioAccountSid;
         this.twilioApiKey = b.twilioApiKey;
         this.twilioApiSecret = b.twilioApiSecret;
-        this.clientEmail = b.clientEmail;  this.privateKey = b.privateKey;
+        this.clientEmail = b.clientEmail;
         this.proxyProtocolEnabled = b.proxyProtocolEnabled;
         this.trustedProxyCidrs = b.trustedProxyCidrs;
     }
@@ -96,9 +95,7 @@ public final class ServerConfig {
             throws IOException, GeneralSecurityException {
 
         Properties props = new Properties();
-        try (FileInputStream fis = new FileInputStream(propertiesPath)) {
-            props.load(fis);
-        }
+        try (FileInputStream fis = new FileInputStream(propertiesPath)) { props.load(fis); }
 
         String env = props.getProperty("ENV", "PROD");
         boolean isDev = "DEV".equalsIgnoreCase(env);
@@ -156,7 +153,6 @@ public final class ServerConfig {
                 .twilioApiKey(props.getProperty("twilio_key"))
                 .twilioApiSecret(props.getProperty("twilio_secret"))
                 .clientEmail(props.getProperty("client_email"))
-                .privateKey(props.getProperty("private_key"))
                 .proxyProtocolEnabled(Boolean.parseBoolean(
                         props.getProperty("proxyProtocolEnabled", "false")))
                 .trustedProxyCidrs(props.getProperty("trustedProxyCidrs",
@@ -258,7 +254,6 @@ public final class ServerConfig {
     public String getTwilioApiKey()         { return twilioApiKey; }
     public String getTwilioApiSecret()      { return twilioApiSecret; }
     public String getClientEmail() {return clientEmail; }
-    public String getPrivateKey()   { return privateKey; }
     public boolean isProxyProtocolEnabled() { return proxyProtocolEnabled; }
     public String getTrustedProxyCidrs() { return trustedProxyCidrs; }
     // -------------------------------------------------------------------------
@@ -294,7 +289,6 @@ public final class ServerConfig {
         private String twilioApiKey;
         private String twilioApiSecret;
         private String clientEmail;
-        private String privateKey;
         private boolean proxyProtocolEnabled = false;
         private String trustedProxyCidrs = "127.0.0.1/32,::1/128";
 
@@ -330,7 +324,6 @@ public final class ServerConfig {
         public Builder twilioApiSecret(String v)    { this.twilioApiSecret = v; return this; }
 
         public Builder clientEmail(String v)        { this.clientEmail = v; return this;  }
-        public Builder privateKey(String v)         { this.privateKey = v; return this;  }
         public Builder proxyProtocolEnabled(boolean v) { this.proxyProtocolEnabled = v; return this; }
         public Builder trustedProxyCidrs(String v)  { if (v != null && !v.isBlank()) this.trustedProxyCidrs = v; return this; }
 

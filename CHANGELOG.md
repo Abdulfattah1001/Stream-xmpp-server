@@ -2,17 +2,21 @@
 
 All notable changes to this project are documented here
 
-## [Unreleased] - call upgrades (branch `call-upgrades`; revert point: tag `pre-call-upgrades-2026-12-24`)
+## [Production] - 2026-12-24
+
+Released to production: everything below, down to the next `##` heading.
+
+### call upgrades (branch `call-upgrades`; revert point: tag `pre-call-upgrades-2026-12-24`)
 
 - **Voice calls are logged and announced as voice calls.** The kind comes from the room's name (`a-…` is voice); every call used to say video. An app that hangs up with `had-video='true'` turns the log entry into a video call, for a voice call that got a camera on the way.
 - **Calls can be end-to-end encrypted.** The invite and the call push carry the call's media key, encrypted by the caller for each of the callee's devices; the server passes it on and can't read it. `<accept e2ee='true'>` tells the caller the key was read (reason "e2ee"). Apps that send no key work as before.
 - **Database cleanup works.** Most of it was written for another database (PostgreSQL's `INTERVAL '24 hours'`, and tables this one never had), so it failed every hour. It now deletes statuses a day after they expire or are deleted, saved connections and old logged-out sessions, and also **messages nobody collected before their expiry** (`message_queue`, never cleared until now, and `offline_messages`). In batches of 5000, so the first run on a big backlog doesn't lock the tables. `CleanupTaskTest` runs it against a scratch MySQL (see the test).
 
-## [Unreleased] - calls (branch `calls-and-usernames`; revert point: tag `pre-calls-and-usernames-2026-12-23`)
+### calls (branch `calls-and-usernames`; revert point: tag `pre-calls-and-usernames-2026-12-23`)
 
 - **A phone that can't ring says so.** `<reject reason='unavailable'>` (its notifications are off) tells the caller "unavailable" at once instead of 45 seconds of "Calling…", and is logged as a missed call. Ignored while another of that person's devices is connected: it may be ringing.
 
-## [Unreleased] - group chat (branch `muc-patches`; revert point: tag `pre-muc-patches-2026-12-04`)
+### group chat (branch `muc-patches`; revert point: tag `pre-muc-patches-2026-12-04`)
 
 - **A phone woken by a push no longer shows as online.** It connects with `<inactive xmlns='urn:xmpp:csi:0'/>` before `<enable/>`/`<resume/>` (app 1.0.5): `onUserOnline` skips sessions that aren't active, so contacts aren't told, and only sessions that were announced (`Session.announced`) move last seen, in the heartbeat and when they close. `<active/>` announces it as before. `<inactive/>` before login no longer calls `onSessionGone(null)` (a null key in the offline map threw). Older apps never send `<inactive/>`: nothing changes for them.
 - **`screen_policy` is a silent type** (no push): someone's screenshot choice for a chat, applied by the other phone.
@@ -48,9 +52,9 @@ All notable changes to this project are documented here
 - **Invite links for groups (muc).** Links were made and joined through the old group system (`groups` / `group_members` / `group_invite_links`), which current groups aren't in: making a link failed (the admin isn't an admin there) and joining by link never made you a member. New IQs to `groups.<domain>`: `<link group reset?/>` (admins; returns the current token, or revokes all and makes a new one), `<link-preview token/>` (name, description, avatar, count, whether you're already a member; anyone holding the token), `<join group token nonce sig role='member'/>` (a signed self-add, ordered in the group log like an add; `conflict` if already a member, `item-not-found` for a bad or revoked token). Table `group_link` is created at startup if missing. The `<seq>` answer to membership commands now carries `group`.
 - **"Add other members" permission:** members may add when `join_policy` is `all` (was: admins only, whatever the setting).
 
-## [Unreleased] - review fixes (branch `review-fixes`; revert point: tag `pre-review-fixes-2026-12-03`)
+### review fixes (branch `review-fixes`; revert point: tag `pre-review-fixes-2026-12-03`)
 
-### Stage 1: push notifications
+#### Stage 1: push notifications
 No push was being delivered at all. Causes and fixes:
 - **1:1 messages never pushed.** Nothing called `sendMessageNotification`, and the offline hook in `Server.java` only logged. `EncryptedMessageHandler.notifyIfAway` now pushes when the recipient has no ready session, or when a session hasn't acknowledged the message after 15 s (a dead socket can still look connected). The push carries the Signal ciphertext, never plaintext, and leaves it out if it's over 3,000 chars (FCM limit 4 KB). Status keys, poll votes and status likes never push.
 - **Every FCM request failed.** Call/group/status pushes had a trailing comma (invalid JSON, HTTP 400), and the OAuth token was read with its quotes attached (HTTP 401). FCM now goes through the Firebase Admin SDK (already a dependency), with credentials from `PRIVATE_KEY` and the configured client email and project. Missing or bad credentials are logged once at startup ("Push disabled: …").
@@ -61,7 +65,7 @@ No push was being delivered at all. Causes and fixes:
 - **Calls.** The incoming-call push was sent twice; it's now sent once, with a 30 s TTL so a late push doesn't ring after the call is over.
 - The push executor no longer runs pushes on the caller's thread when its queue is full.
 
-### Stage 2: calls
+#### Stage 2: calls
 - **Calls stayed open forever.** A call ended only through an `ended` with a valid state; reject only logged, a missed call was dropped without telling anyone, and a null state threw (`requireNonNull`). Users then got "already in a call". Every call now ends in one place, `finish()`, and a sweep ends calls whose two people have both been offline for two minutes (or that ran over 4 h).
 - **Ring timeout 10 s → 45 s.** When it runs out, the caller gets `reject reason='no-answer'`, the callee's ringing stops (live `retract` + `call_cancel` push), and both get a MISSED summary. An accept after that closes the callee's screen instead of returning nothing.
 - **Reject works.** Accepted as `<sid>` child or attribute; the caller is told (`reason='declined'`). Calling someone already in a call returns `reason='busy'` and logs a missed call for them.
@@ -70,22 +74,22 @@ No push was being delivered at all. Causes and fixes:
 - **Call log summary:** `duration` is now seconds from the answer (was milliseconds from the invite), `started-at` is the answer time, plus a new `status` (COMPLETED | MISSED | REJECTED). Same id `call-<sid>` for both people, so re-delivery doesn't duplicate it.
 - Bad `duration`/`started-at` numbers from clients no longer throw.
 
-### Stage 4: receipts
+#### Stage 4: receipts
 - **Receipts are acknowledged.** A receipt now gets `server-received` (with the client's stanza id) only after it's durably queued for the other person. If queueing fails there's no ack, and the client resends it. Resends are harmless (same queue id).
 - Receipts forwarded to the other person keep a fixed id, `rcpt-<type>-<messageId>`.
 - **Stream Management counted `<iq>` and `<presence>` twice**, so `h` ran ahead of what the client sent and the client dropped unsent stanzas as "acked". Each stanza is now counted once.
 
-### Follow-up: call result reason
+#### Follow-up: call result reason
 - Call summaries carry `reason` when a call wasn't completed: `busy`, `no-answer`, `cancelled` or `declined`.
 
-### Follow-up: reactions
+#### Follow-up: reactions
 - **A reaction could swallow the next stanza.** The reaction parser reads to the end of the `<message>`, but the message handler kept going and parsed on into whatever came next on that connection. It now stops after a reaction.
 - **Reactions to offline people were dropped** (TODO), and removals looked up `uid@localhost`, so they may never have been delivered. Add and remove now go through the durable queue (id `react:<stanza id>`) and are acknowledged with `server-received` once queued. Reactions to someone who blocked you are accepted but not delivered.
 - Reactions up to 32 UTF-16 units (was 8, which rejected ZWJ emojis like 👨‍👩‍👧).
 
-## [Unreleased] - 2026-12-03
+### 2026-12-03
 
-### Status: end-to-end encrypted (Sender Keys)
+#### Status: end-to-end encrypted (Sender Keys)
 The server now stores only ciphertext for status updates. Design: `StreamMessenger/docs/STATUS_E2EE.md`.
 
 - **New tables** `status_posts` and `status_audience`, in
@@ -106,9 +110,9 @@ The server now stores only ciphertext for status updates. Design: `StreamMesseng
   - `markStatusViewed`, `statusViewers`, `purgeExpiredStatuses`
   - The old PostgreSQL status methods are left in place but unused.
 
-## [Unreleased] - 2026-11-28
+### 2026-11-28
 
-### Security
+#### Security
 Hardening from the security review (see `security-review/FINDINGS.md`).
 
 - **XML stanza DoS hardening** — `buildSecureXMLFactory()` now applies per-stanza
@@ -137,19 +141,19 @@ Hardening from the security review (see `security-review/FINDINGS.md`).
   `trustedProxyCidrs` (default loopback). A proxied connection with a missing/invalid
   header is rejected (fail closed). Direct (non-proxied) connections are unchanged.
 
-### Configuration (new properties)
+#### Configuration (new properties)
 - `proxyProtocolEnabled` (default `false`) — require/parse PROXY protocol from trusted proxies.
 - `trustedProxyCidrs` (default `127.0.0.1/32,::1/128`) — comma-separated proxy source IPs/CIDRs.
 
-### Changed
+#### Changed
 - `ConnectionHandler` constructor takes a `ConnectionGuard`, the proxy-protocol flag and
   the trusted-proxy matcher (internal wiring only).
 
-### Tests
+#### Tests
 - `ProxyProtocolHeaderTest` — v1/v2 parsing, stream-position preservation, LOCAL/UNKNOWN,
   non-proxy rejection, and CIDR matching.
 
-### Known follow-ups (documented, not yet applied)
+#### Known follow-ups (documented, not yet applied)
 See `security-review/FINDINGS.md` §6, §7 — these need config/behavioral decisions:
 - Wire the existing `RateLimiter` into 1:1 message/IQ/presence flood control.
 - Remove dead auth code (`FirebaseTokenVerifier`, `SASLMechanism.decodeFirebaseAuthToken`)

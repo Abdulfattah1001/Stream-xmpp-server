@@ -313,7 +313,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
             logger.info("Call to a user who blocked the caller: not rung");
             return;
         }
-        CallState state = new CallState(sid, callerId, callerSession.getContactId(), calleeId, "", "video", System.currentTimeMillis());
+        CallState state = new CallState(sid, callerId, callerSession.getContactId(), calleeId, "", mediaOf(parsed.roomName()), System.currentTimeMillis());
         if (isInActiveCall(calleeId)) {
             activeCalls.put(sid, state);
             signal(callerId, calleeId, "reject", sid, "busy");
@@ -334,7 +334,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
 
         // The app rings from the push (it shows the full-screen incoming call)
         PushNotificationService push = PushNotificationService.getInstance();
-        if (push != null) push.sendPushCallNotification(calleeId, parsed.roomName(), "video", sid, callerId);
+        if (push != null) push.sendPushCallNotification(calleeId, parsed.roomName(), state.callType(), sid, callerId);
 
         ScheduledFuture<?> timeout = scheduler.schedule(() -> {
             CallState cs = activeCalls.get(sid);
@@ -416,7 +416,14 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         }
         String other = isCaller ? cs.calleeId() : cs.callerId();
         signal(other, uid, "ended", cs.callId(), null);
+        // A voice call that had video at some point is a video call in the log
+        if (parsed.hadVideo()) activeCalls.computeIfPresent(cs.callId(), (k, v) -> v.withMedia("video"));
         finish(cs.callId(), "COMPLETED", null);
+    }
+
+    /** The kind of call, from its room's name: "a-…" is a voice call. */
+    static String mediaOf(String roomName) {
+        return roomName != null && roomName.startsWith("a-") ? "audio" : "video";
     }
 
     /**
@@ -756,6 +763,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         boolean isCall           = false;
         String callAction        = null;
         String callReason        = null; // why a call is rejected
+        boolean hadVideo         = false; // a call that ends had video, maybe not from the start
         String roomName          = null;
         String callId            = null;
         long callDuration        = 0L;
@@ -850,6 +858,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                     else if("call".equals(name)){
                         isCall = true;
                         callAction = getAttr(child, "action");
+                        hadVideo = "true".equals(getAttr(child, "had-video"));   // not its media: apps have always sent "video" there
                         callId =getAttr(child, "sid");
                         // Informational only (the server times calls itself); never fail on them
                         try { callDuration = Long.parseLong(getAttr(child, "duration")); } catch (Exception ignored) {}
@@ -919,7 +928,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                 mimeType, replyToId,
                 receiptType, receiptId, chatState,
                 replaceId, deletedId, isCall, callAction,  roomName,
-                callId, callDuration, startedAt, retry, retryDevice, copies, callReason
+                callId, callDuration, startedAt, retry, retryDevice, copies, callReason, hadVideo
         );
     }
 
@@ -1062,7 +1071,8 @@ public final class EncryptedMessageHandler implements StanzaHandler {
             String retry,
             int retryDevice,
             java.util.List<DeviceCopy> copies,
-            String callReason
+            String callReason,
+            boolean hadVideo
     ) {
         boolean isReceiptOnly() {
             return receiptType != null
@@ -1103,6 +1113,10 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                   String callType, long startedAt) {
             this(callId, callerId, callerJid, calleeId, calleeJid,
                     callType, startedAt, "ringing");
+        }
+        CallState withMedia(String media) {
+            return new CallState(callId, callerId, callerJid,
+                    calleeId, calleeJid, media, startedAt, state);
         }
         CallState withState(String newState) {
             return new CallState(callId, callerId, callerJid,

@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here
 
+## [Unreleased] - call upgrades (branch `call-upgrades`; revert point: tag `pre-call-upgrades-2026-12-24`)
+
+- **Voice calls are logged and announced as voice calls.** The kind comes from the room's name (`a-…` is voice); every call used to say video. An app that hangs up with `had-video='true'` turns the log entry into a video call, for a voice call that got a camera on the way.
+- **Database cleanup works.** Most of it was written for another database (PostgreSQL's `INTERVAL '24 hours'`, and tables this one never had), so it failed every hour. It now deletes statuses a day after they expire or are deleted, saved connections and old logged-out sessions, and also **messages nobody collected before their expiry** (`message_queue`, never cleared until now, and `offline_messages`). In batches of 5000, so the first run on a big backlog doesn't lock the tables. `CleanupTaskTest` runs it against a scratch MySQL (see the test).
+
 ## [Unreleased] - calls (branch `calls-and-usernames`; revert point: tag `pre-calls-and-usernames-2026-12-23`)
 
 - **A phone that can't ring says so.** `<reject reason='unavailable'>` (its notifications are off) tells the caller "unavailable" at once instead of 45 seconds of "Calling…", and is logged as a missed call. Ignored while another of that person's devices is connected: it may be ringing.

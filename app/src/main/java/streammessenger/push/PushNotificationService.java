@@ -165,6 +165,11 @@ public final class PushNotificationService {
      * Short TTL: a call push delivered after the call is over must not ring.
      */
     public void sendPushCallNotification(String toUserId, String roomName, String callType, String callId, String fromId) {
+        sendPushCallNotification(toUserId, roomName, callType, callId, fromId, null);
+    }
+
+    /** {@code key}: the call's media key, encrypted for that phone; may be null. */
+    public void sendPushCallNotification(String toUserId, String roomName, String callType, String callId, String fromId, String key) {
         executor.execute(() -> {
             Map<String, String> data = new HashMap<>();
             data.put("type", "video");
@@ -172,6 +177,7 @@ public final class PushNotificationService {
             data.put("sender_id", fromId == null ? "" : fromId);
             data.put("name", roomName == null ? "" : roomName);
             data.put("sessionId", callId == null ? "" : callId);
+            if (key != null) data.put("key", key);   // only the phone called can read it
             String emoji = "video".equals(callType) ? "📹" : "📞";
             deliver(toUserId, data, CALL_TTL_MS, emoji + " Incoming " + callType + " call", fromId);
         });

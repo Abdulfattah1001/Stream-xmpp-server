@@ -322,19 +322,23 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         }
         activeCalls.put(sid, state);
 
-        String inviteStanza = String.format("""
+        for (Session s : registry.readySessions(calleeId)) {
+            String key = callKey(parsed, calleeId, s.getSlot(), callerSession.getSlot());
+            s.writeXML(String.format("""
                 <message type='chat' from='%s' id='%s'>
                     <invite xmlns='%s'>
                         <room-name>%s</room-name>
-                        <sid>%s</sid>
+                        <sid>%s</sid>%s
                     </invite>
                 </message>
-                """, escapeXml(callerId), escapeXml(messageId), INVITES_NS, escapeXml(parsed.roomName()), escapeXml(sid));
-        for (Session s : registry.readySessions(calleeId)) s.writeXML(inviteStanza);
+                """, escapeXml(callerId), escapeXml(messageId), INVITES_NS, escapeXml(parsed.roomName()), escapeXml(sid),
+                    key == null ? "" : "<key>" + escapeXml(key) + "</key>"));
+        }
 
         // The app rings from the push (it shows the full-screen incoming call)
         PushNotificationService push = PushNotificationService.getInstance();
-        if (push != null) push.sendPushCallNotification(calleeId, parsed.roomName(), state.callType(), sid, callerId);
+        if (push != null) push.sendPushCallNotification(calleeId, parsed.roomName(), state.callType(), sid, callerId,
+                callKey(parsed, calleeId, 1, callerSession.getSlot()));
 
         ScheduledFuture<?> timeout = scheduler.schedule(() -> {
             CallState cs = activeCalls.get(sid);
@@ -348,6 +352,19 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         ringTimeout.put(sid, timeout);
         logger.info("Call initiated: SID: " + sid);
     }
+
+    /**
+     * The call's media key, encrypted by the caller for one of the callee's devices; null if there is none for it.
+     * The server can't read it. Marked with the caller's device when that isn't their main phone, as in messages.
+     */
+    private static String callKey(ParsedMessage parsed, String calleeId, int slot, int callerSlot) {
+        String key = slot == 1 ? parsed.callKey() : parsed.copies().stream()
+                .filter(c -> c.slot() == slot && c.user().equals(calleeId)).map(DeviceCopy::content).findFirst().orElse(null);
+        if (key == null || key.isBlank() || key.length() > MAX_CALL_KEY) return null;
+        return callerSlot == 1 ? key : callerSlot + "~" + key;
+    }
+    /** It must fit in a push. */
+    private static final int MAX_CALL_KEY = 2_000;
 
     /** Stops the callee's incoming-call screen: live signal, and a push for a screen opened from a push. */
     private void cancelRinging(CallState cs, String reason) {
@@ -376,7 +393,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         if (timeout != null) timeout.cancel(false);
         activeCalls.put(sid, state.withState("active"));
         answeredAt.put(sid, System.currentTimeMillis());
-        signal(state.callerId(), state.calleeId(), "accept", sid, null);
+        signal(state.callerId(), state.calleeId(), "accept", sid, parsed.callReason());   // "e2ee": it has the call's key
         // Answered here: the callee's other devices stop ringing
         for (Session s : registry.readySessions(calleeSession.getUid())) {
             if (s != calleeSession) s.writeXML("<message type='chat' from='" + escapeXml(state.callerId()) + "' id='" + UUID.randomUUID()
@@ -763,6 +780,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
         boolean isCall           = false;
         String callAction        = null;
         String callReason        = null; // why a call is rejected
+        String callKey           = null; // the media key, encrypted
         boolean hadVideo         = false; // a call that ends had video, maybe not from the start
         String roomName          = null;
         String callId            = null;
@@ -855,6 +873,10 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                         roomName = readText(reader);
                         depth--;
                     }
+                    else if("key".equals(name) && CALL_NS.equals(ns)) {
+                        callKey = readText(reader);
+                        depth--;
+                    }
                     else if("call".equals(name)){
                         isCall = true;
                         callAction = getAttr(child, "action");
@@ -877,6 +899,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                         // The jingle child is empty here, the server populates it later on
                         callAction = "accept";
                         isCall = true;
+                        if ("true".equals(getAttr(child, "e2ee"))) callReason = "e2ee";
                         if (getAttr(child, "sid") != null) callId = getAttr(child, "sid");
                     }
 
@@ -928,7 +951,7 @@ public final class EncryptedMessageHandler implements StanzaHandler {
                 mimeType, replyToId,
                 receiptType, receiptId, chatState,
                 replaceId, deletedId, isCall, callAction,  roomName,
-                callId, callDuration, startedAt, retry, retryDevice, copies, callReason, hadVideo
+                callId, callDuration, startedAt, retry, retryDevice, copies, callReason, hadVideo, callKey
         );
     }
 
@@ -1072,7 +1095,8 @@ public final class EncryptedMessageHandler implements StanzaHandler {
             int retryDevice,
             java.util.List<DeviceCopy> copies,
             String callReason,
-            boolean hadVideo
+            boolean hadVideo,
+            String callKey
     ) {
         boolean isReceiptOnly() {
             return receiptType != null

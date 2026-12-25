@@ -4,6 +4,7 @@ All notable changes to this project are documented here
 
 ## [Unreleased]
 
+- **Fixed: the server didn't start from the single jar** (`app-all.jar`): "Cannot invoke AwsSecretsManagerSupport…". The jar kept only one of the two lists of Flyway's plugins. They're merged now, gRPC's too. `installDist` never had the problem.
 - **Fixed: a group's permissions couldn't be changed** on a database made by this server. "Add other members" was stored in a column that didn't take the words the app sends, so the whole change failed. The column is changed at start.
 - **Fixed: someone removed from a group while offline never heard of it.** Their phone kept showing the group as if nothing had happened, and every message they wrote failed.
 - **Fixed: old group messages were never deleted.** The hourly job asked for a column that doesn't exist. Now a message goes once everybody has it (after a day at the earliest), or after 30 days.

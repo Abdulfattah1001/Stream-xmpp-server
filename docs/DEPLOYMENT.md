@@ -14,7 +14,7 @@
    Message API, calls service, this server, then the app.
 2. Back up the database.
 3. The server changes the database itself when it starts ([DATABASE.md](DATABASE.md)); its database user must be allowed to create and alter tables.
-4. Build with `./gradlew :app:installDist`. Keep the folder that's running now, so you can go back.
+4. Build with `./gradlew :app:installDist` (a folder) or `./gradlew :app:shadowJar` (one file, `app/build/libs/app-all.jar`). Keep what's running now, so you can go back.
 5. Replace it and restart. Phones reconnect by themselves.
 6. Check the log: no `[FATAL]`, no `FCM login refused`, no `Push disabled`.
 7. Check with two phones: a message each way, one to a phone whose app is closed, one in a group, and a call.

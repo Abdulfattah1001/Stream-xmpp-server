@@ -9,7 +9,7 @@ This document outlines the security controls, authentication mechanisms, thread-
 * **TLS Termination & Transport Enforcements:**
     * Client connections via Nginx edge proxies must enforce standard TLS 1.2 or TLS 1.3 protocols (`TLSv1.2`, `TLSv1.3`).
     * Legacy protocol suites (`SSLv3`, `TLSv1.0`, `TLSv1.1`) and insecure cipher suites (`NULL`, `anon`, `EXPORT`, `DES`, `RC4`, `3DES`) are stripped at the socket/upgrader level.
-    * The HTTP endpoints on 5224 (bot API) and 3008 (old sign-in API) **listen on every network address**, not only on loopback. The firewall must keep both closed to the outside.
+    * The HTTP endpoints on 5224 (bot API) and 3008 (old sign-in API) answer on loopback only, unless `httpAddress` says otherwise. They have no TLS: don't open them.
 
 ### 2. Authentication & Session Management
 * **SASL PLAIN Authentication:**

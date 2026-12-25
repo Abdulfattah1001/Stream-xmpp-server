@@ -11,8 +11,6 @@
 --  Decryption keys never pass through here in readable form: they travel as
 --  ordinary 1:1 Signal messages (msg_type 'status_key').
 --
---  Flyway is disabled in App.java, so run this once by hand:
---    mysql -u stream -p xmpp < V2__encrypted_status.sql
 --  Safe to re-run (IF NOT EXISTS).
 -- =====================================================================
 

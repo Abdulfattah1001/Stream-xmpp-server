@@ -45,7 +45,7 @@ public final class AuthController {
         this.firebaseVerifier = firebaseVerifier;
         this.tokenService     = tokenService;
 
-        this.httpServer = HttpServer.create(new InetSocketAddress(port), 50);
+        this.httpServer = HttpServer.create(new InetSocketAddress(streammessenger.config.ServerConfig.httpAddress(), port), 50);
 
         // Register endpoints
         httpServer.createContext("/auth/register", this::handleRegister);

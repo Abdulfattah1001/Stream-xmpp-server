@@ -76,7 +76,7 @@ public final class BotApiHandler {
         this.registry = registry; this.config = config;
 
         this.httpServer = HttpServer.create(
-                new InetSocketAddress(port), 50);
+                new InetSocketAddress(streammessenger.config.ServerConfig.httpAddress(), port), 50);
 
         httpServer.createContext("/api/bot/register",  this::handleRegister);
         httpServer.createContext("/api/bot/send",      this::handleSend);

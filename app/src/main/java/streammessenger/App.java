@@ -27,6 +27,8 @@ public final class App {
         try {
             ServerConfig config = ServerConfig.load(configPath);
 
+            if (config.isDbMigrate()) DatabaseMigrator.migrate(config);
+
             Server server = new Server.Builder()
                     .setPort(config.getPort())
                     .setAddress(config.getAddress())

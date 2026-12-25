@@ -4,6 +4,9 @@ All notable changes to this project are documented here
 
 ## [Unreleased]
 
+- **The database is brought up to date when the server starts.** `DatabaseMigrator` was never called, and the SQL it should run was partly invalid and in the wrong folder. `V1__base.sql` has every table this server needs; tried on an empty database and on one that has them all, where nothing changes. Turn off with `db.migrate=false`.
+- **The old HTTP APIs (5224 bots, 3008 sign-in) answer only on the machine itself**, not on every address. If something on another machine used them, set `httpAddress`.
+- **CI runs** (the folder was called `workflow`, and it was written for PostgreSQL and Maven): the tests, the migrations on a real MySQL, and the build. The deploy steps were for another project and are gone.
 - **Docs rewritten from the code.** They described another project: PostgreSQL, Maven, `npm test`, a sign-up address and files that don't exist. New: `docs/PROTOCOL.md`. `CONTRIBUTION.md` is now `CONTRIBUTING.md` and `CODE-OF-CONDUCT.md` is `CODE_OF_CONDUCT.md`, the names GitHub looks for.
 
 ## [Production] - 2026-12-24

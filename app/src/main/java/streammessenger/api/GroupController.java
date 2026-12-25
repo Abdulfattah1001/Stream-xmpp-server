@@ -25,7 +25,7 @@ public class GroupController {
     public GroupController(int port, DatabaseManager db) throws IOException {
         this.db = db;
 
-        this.httpServer = HttpServer.create(new InetSocketAddress(port), 50);
+        this.httpServer = HttpServer.create(new InetSocketAddress(streammessenger.config.ServerConfig.httpAddress(), port), 50);
 
         httpServer.createContext("/group/generate", this::handleLinkGenerator);
         httpServer.createContext("/group/revoke", this::handleRevoke);

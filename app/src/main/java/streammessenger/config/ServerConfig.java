@@ -38,6 +38,7 @@ public final class ServerConfig {
     private final long reaperIntervalSec;
     private final String dbUrl;
     private final String dbUser;
+    private final boolean dbMigrate;
     private final int dbPoolMin;
     private final int dbPoolMax;
     private final long dbPoolTimeout;
@@ -69,6 +70,7 @@ public final class ServerConfig {
         this.reaperIntervalSec = b.reaperIntervalSec;
         this.dbUrl = b.dbUrl;
         this.dbUser = b.dbUser;
+        this.dbMigrate = b.dbMigrate;
         this.dbPoolMin = b.dbPoolMin;
         this.dbPoolMax = b.dbPoolMax;
         this.dbPoolTimeout = b.dbPoolTimeout;
@@ -97,6 +99,7 @@ public final class ServerConfig {
         Properties props = new Properties();
         try (FileInputStream fis = new FileInputStream(propertiesPath)) { props.load(fis); }
 
+        httpAddress = java.net.InetAddress.getByName(props.getProperty("httpAddress", "127.0.0.1").trim());
         String env = props.getProperty("ENV", "PROD");
         boolean isDev = "DEV".equalsIgnoreCase(env);
 
@@ -143,6 +146,7 @@ public final class ServerConfig {
                 .reaperIntervalSec(longProp(props, "reaperIntervalSec", 30L))
                 .dbUrl(requireProperty(props, "db.url"))
                 .dbUser(requireProperty(props, "db.user"))
+                .dbMigrate(Boolean.parseBoolean(props.getProperty("db.migrate", "true")))
                 .dbPoolMin(intProp(props, "db.pool.min", 5))
                 .dbPoolMax(intProp(props, "db.pool.max", 20))
                 .dbPoolTimeout(longProp(props, "db.pool.timeout", 30_000L))
@@ -159,6 +163,11 @@ public final class ServerConfig {
                         "127.0.0.1/32,::1/128"))
                 .build();
     }
+
+    /** Where the old HTTP APIs (bots, sign-in) listen: only this machine, unless httpAddress says otherwise. They have no TLS. */
+    private static volatile java.net.InetAddress httpAddress = java.net.InetAddress.getLoopbackAddress();
+
+    public static java.net.InetAddress httpAddress() { return httpAddress; }
 
     // -------------------------------------------------------------------------
     // Private helpers
@@ -244,6 +253,8 @@ public final class ServerConfig {
     public long getReaperIntervalSec() { return reaperIntervalSec; }
     public String getDbUrl() { return dbUrl; }
     public String getDbUser() { return dbUser; }
+    /** Bring the database up to date at the start (db.migrate, on unless it says false). */
+    public boolean isDbMigrate() { return dbMigrate; }
     public int getDbPoolMin() { return dbPoolMin; }
     public int getDbPoolMax() { return dbPoolMax; }
     public long getDbPoolTimeout() { return dbPoolTimeout; }
@@ -278,6 +289,7 @@ public final class ServerConfig {
         private long reaperIntervalSec = 30L;
         private String dbUrl;
         private String dbUser;
+        private boolean dbMigrate = true;
         private int dbPoolMin = 5;
         private int dbPoolMax = 20;
         private long dbPoolTimeout = 30_000L;
@@ -311,6 +323,7 @@ public final class ServerConfig {
         public Builder reaperIntervalSec(long v) { this.reaperIntervalSec = v; return this; }
         public Builder dbUrl(String v) { this.dbUrl = v; return this; }
         public Builder dbUser(String v) { this.dbUser = v; return this; }
+        public Builder dbMigrate(boolean v) { this.dbMigrate = v; return this; }
         public Builder dbPoolMin(int v) { this.dbPoolMin = v; return this; }
         public Builder dbPoolMax(int v) { this.dbPoolMax = v; return this; }
         public Builder dbPoolTimeout(long v) { this.dbPoolTimeout = v; return this; }

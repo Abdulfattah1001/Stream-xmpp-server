@@ -44,7 +44,7 @@ dependencies {
     // Flyway Core
     //implementation ("org.flywaydb:flyway-core:10.10.0")
     //implementation("org.flywaydb:flyway-database-mysql:10.10.0")
-    implementation("org.flywaydb:flyway-mysql:10.10.0")
+    implementation("org.flywaydb:flyway-mysql:13.9.0")
     implementation("org.flywaydb:flyway-core:13.9.0")
 
     compileOnly("io.lettuce:lettuce-core:6.7.1.RELEASE")

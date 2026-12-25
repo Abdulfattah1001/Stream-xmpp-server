@@ -30,11 +30,15 @@ prodTlsCertPath=
 port=5222
 botApiPort=5224
 address=0.0.0.0
+# Where the old HTTP APIs (botApiPort, 3008) listen. They have no TLS: only this machine, unless a proxy elsewhere needs them
+httpAddress=127.0.0.1
 # Must be the Message API's XMPP_DOMAIN
 domainName=chat.omnyrex.com
 
 db.url=jdbc:mysql://127.0.0.1:3306/<database>
 db.user=<user>
+# Bring the database up to date at the start (DATABASE.md)
+db.migrate=true
 db.pool.min=5
 db.pool.max=20
 # Milliseconds to wait for a free connection

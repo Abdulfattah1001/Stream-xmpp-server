@@ -4,7 +4,6 @@ import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
 import streammessenger.config.ServerConfig;
 
-import java.util.logging.Level;
 import java.util.logging.Logger;
 
 public final class DatabaseMigrator {
@@ -13,34 +12,30 @@ public final class DatabaseMigrator {
 
     private DatabaseMigrator() {}
 
-    /**
-     * Runs pending database migrations.
-     * Must be called ONCE at server startup BEFORE initializing the connection pool or application handlers.
-     */
+    /** Runs the files of resources/db/migration that this database hasn't had. Once at the start, before the connection pool. */
     public static void migrate(ServerConfig config) {
-        String dbPassword = System.getenv("DB_PASSWORD");
-        if (dbPassword == null || dbPassword.isBlank()) {
-            throw new IllegalStateException("DB_PASSWORD environment variable is not set");
-        }
-
-        logger.info("Initializing Flyway database migration against: " + config.getDbUrl());
-
+        String password = System.getenv("DB_PASSWORD");
+        if (password == null || password.isBlank()) throw new IllegalStateException("DB_PASSWORD environment variable is not set");
         try {
-            Flyway flyway = Flyway.configure()
-                    .dataSource(config.getDbUrl(), config.getDbUser(), dbPassword)
-                    .locations("classpath:db/migration")
-                    // Baseline existing database if Flyway schema history table doesn't exist yet
-                    .baselineOnMigrate(true)
-                    .baselineVersion("0")
-                    .load();
-
-            int migrationsApplied = flyway.migrate().migrationsExecuted;
-            logger.info("Flyway migration completed successfully. Applied " 
-                    + migrationsApplied + " new migration(s).");
-
+            int applied = migrate(config.getDbUrl(), config.getDbUser(), password);
+            logger.info(applied == 0 ? "Database is up to date" : "Database: " + applied + " migration(s) applied");
         } catch (FlywayException e) {
-            logger.log(Level.SEVERE, "Database migration failed!", e);
-            throw new RuntimeException("Database migration failed. Server startup aborted.", e);
+            throw new IllegalStateException("Database migration failed, the server doesn't start. Run the Message API's migrations first "
+                    + "(npm run migrate); db.migrate=false in config.properties skips this. " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * A database from before this ran has the tables already and no history: it starts at 0, and V1 and V2 find nothing to do.
+     * The history table has its own name, since the Message API shares the database.
+     */
+    static int migrate(String url, String user, String password) {
+        return Flyway.configure()
+                .dataSource(url, user, password)
+                .locations("classpath:db/migration")
+                .table("xmpp_schema_history")
+                .baselineOnMigrate(true)
+                .baselineVersion("0")
+                .load().migrate().migrationsExecuted;
     }
 }

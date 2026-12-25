@@ -36,7 +36,7 @@ sessions this one reads.
 | 5224 (`botApiPort`) | Old bot API, over HTTP | **No** |
 | 3008 | Old sign-in API, over HTTP; the app doesn't use it | **No** |
 
-The last two listen on every network address, so close them in the firewall.
+The last two answer only on the machine itself (`httpAddress` in `config.properties`).
 
 ## Read on
 

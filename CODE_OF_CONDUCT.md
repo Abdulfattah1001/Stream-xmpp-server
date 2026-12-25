@@ -1,11 +1,9 @@
-# CODE_OF_CONDUCT.md
-```markdown
 # Code of Conduct
 
 ## Our Pledge
 
 We as contributors and maintainers pledge to make participation
-in Zeal XMPP a harassment-free experience for everyone, regardless
+in Omnyrex a harassment-free experience for everyone, regardless
 of age, body size, disability, ethnicity, sex characteristics,
 gender identity and expression, level of experience, education,
 socio-economic status, nationality, personal appearance,

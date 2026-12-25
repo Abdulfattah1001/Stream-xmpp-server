@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented here
 
+## [Unreleased]
+
+- **Docs rewritten from the code.** They described another project: PostgreSQL, Maven, `npm test`, a sign-up address and files that don't exist. New: `docs/PROTOCOL.md`. `CONTRIBUTION.md` is now `CONTRIBUTING.md` and `CODE-OF-CONDUCT.md` is `CODE_OF_CONDUCT.md`, the names GitHub looks for.
+
 ## [Production] - 2026-12-24
 
 Released to production: everything below, down to the next `##` heading.

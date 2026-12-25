@@ -1,102 +1,64 @@
-# Server Configuration Guide
+# Configuration
 
-## Configuration Sources
-The server configuration is loaded from a properties file (typically `config.properties`) via `ServerConfig.load()`. Sensitive credentials (database passwords, keystore passwords) **must** be supplied via environment variables.
+Settings come from a properties file, given as the first argument (default `config.properties`). Secrets come from
+environment variables. In production those belong to the service that starts the server (its systemd unit, for example); a
+shell's `~/.bashrc` isn't read there.
 
-## Required Environment Variables
+## Environment variables
 
-| Variable Name | Description | Example / Required Format |
+| Variable | Needed | What it is |
 |---|---|---|
-| `DB_PASSWORD` | Password for PostgreSQL/MySQL JDBC user | `s3cur3_p@ssw0rd` |
-| `KEYSTORE_PASSWORD` | Password for TLS PKCS12 Keystore (DEV mode) | `keystore_secret` |
-| `KEY_PASSWORD` | Private key password within Keystore (DEV mode) | `key_secret` |
-| `BOT_ADMIN_KEY` | Secret token to authenticate admin bot registration | `admin_secret_key_123` |
+| `DB_PASSWORD` | always | Password of `db.user` |
+| `PHONE_ENCRYPTION_KEY` | always | 64 hex characters: `openssl rand -hex 32`. Losing it makes the phone numbers stored with it unreadable |
+| `KEYSTORE_PASSWORD`, `KEY_PASSWORD` | `ENV=DEV` | For the certificate in `devTlsCertPath` |
+| `FIREBASE_CREDENTIALS` | for push | Path of the Firebase service account file. Or `FIREBASE_SERVICE_ACCOUNT_B64`, the same file in base64 |
+| `BOT_ADMIN_KEY` | for the old bot API | Lets an administrator register bots |
 
----
+Without Firebase credentials the server runs, but phones that are offline aren't woken. `client_email` with `PRIVATE_KEY`
+still works in their place; they break as soon as the two don't belong to the same key.
 
-## Property Keys (`config.properties`)
+## Properties
 
-### General & Network Settings
 ```properties
-# Runtime environment: DEV or PROD
+# DEV: this server does TLS itself (STARTTLS), with the certificate below.
+# PROD: a proxy in front (nginx) does TLS.
 ENV=DEV
+devTlsCertPath=certs/dev-keystore.p12
+# Required when ENV=PROD, though the proxy holds the real certificate
+prodTlsCertPath=
 
-# XMPP Socket Listener Port
 port=5222
-
-# Bot API HTTP Port
 botApiPort=5224
-
-# Server Host Bounding Address
 address=0.0.0.0
-
-# Canonical XMPP Domain Name
+# Must be the Message API's XMPP_DOMAIN
 domainName=chat.omnyrex.com
 
-# TLS and CERTIFICATE
-# Development Certificate Path (PKCS12)
-devTlsCertPath=certs/dev_keystore.p12
-
-# Production Certificate Path (PKCS12 - used if direct TLS is enabled)
-prodTlsCertPath=certs/prod_keystore.p12
-
-
-# Database connection pool
-# JDBC URL
-db.url=jdbc:postgresql://127.0.0.1:5432/streammessenger
-
-# Database User
-db.user=im_user
-
-# Minimum Idle Connections
+db.url=jdbc:mysql://127.0.0.1:3306/<database>
+db.user=<user>
 db.pool.min=5
-
-# Maximum Active Connections
 db.pool.max=20
-
-# Connection Checkout Timeout (ms)
+# Milliseconds to wait for a free connection
 db.pool.timeout=30000
 
-# Session and reaper policy
-# Idle Session Timeout (ms)
-sessionTimeoutMs=120000
+fcmProjectId=<firebase project>
 
-# Background Session Reaper Interval (seconds)
-reaperIntervalSec=30
+# For uploads
+cloudinary_cloudname=
+cloudinary_api_key=
+cloudinary_api_secret=
 
-
-#Push Notification
-# Firebase Cloud Messaging
-fcmProjectId=stream-6fa32
-fcmServiceAccountJson=config/fcm_service_account.json
-
-# Apple Push Notification Service
-apnsBundleId=com.omnyrex.streammessenger
-
-# Cloudinary Storage
-cloudinary_cloudname=your_cloud_name
-cloudinary_api_key=1234567890
-cloudinary_api_secret=abcdefghijklmnopqrstuvwxyz
+# Behind a proxy that sends the PROXY protocol, to know each phone's real address.
+# It's believed only from these networks
+proxyProtocolEnabled=false
+trustedProxyCidrs=127.0.0.1/32,::1/128
 ```
 
+`ENV` is `PROD` if left out. The server stops at the start, naming what's missing, without `db.url`, `db.user`, the
+certificate path or a required secret.
+
+A certificate for development:
 
 ```bash
-Deployment Modes
-1. Nginx Reverse Proxy Setup (Recommended for PROD)
-Set ENV=PROD.
-
-Configure Nginx to handle public TLS termination on ports 443 / 5222.
-
-Forward plaintext traffic locally to internal ports (127.0.0.1:5222 and 127.0.0.1:5224).
-
-Pass X-Forwarded-For and X-Forwarded-Proto headers.
-
-2. Direct TLS Listener Setup (DEV / Standalone)
-Set ENV=DEV.
-
-Supply KEYSTORE_PASSWORD and KEY_PASSWORD as environment variables.
-
-Place a valid PKCS12 keystore file at devTlsCertPath.
-
-The server will handle in-band STARTTLS directly on port 5222.
+keytool -genkeypair -alias dev -keyalg RSA -keysize 2048 -validity 365 \
+  -keystore certs/dev-keystore.p12 -storetype PKCS12 -dname "CN=localhost"
 ```

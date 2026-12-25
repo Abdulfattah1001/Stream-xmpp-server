@@ -1,35 +1,29 @@
 # Database
 
-The XMPP Server uses MySQL for offline message queues storage pending till the
-recipient of the message comes online or available
+MySQL 8, shared with the Message API: that service owns accounts, sessions, devices and keys, and this one reads them. This
+one owns waiting messages (`message_queue`), groups (`group_*`), statuses (`status_posts` and their views), contacts and
+calls.
 
-## Schema migrations
+## Where the tables come from
 
-Database schema changes are managed using Flyway.
+- The group tables are created at the start if they aren't there (`muc/GroupRepository`).
+- `MessageQueueRepository` widens a `message_queue.kind` column that is too narrow, at the start.
+- `app/src/main/db/resources/db/migrations/` has the rest: `init.sql`, `V2__encrypted_status.sql`. **Run these by hand.**
+- `app/src/main/java/streammessenger/db/schema.sql` is an old draft. Don't run it.
 
-Migrations files are located at 
-`src/main/resources/db/migration`
+> **Migrations don't run by themselves.** `DatabaseMigrator` (Flyway) is written, but nothing calls it, and it looks in
+> `classpath:db/migration`, where there are no files. Before turning it on: move the files there, name `init.sql` as a
+> version, and try it on a copy of the production database, which was partly changed by hand.
 
-Migrations files follow this naming convention:
-V<version>_<description>.sql
+## Changing a table
 
-Example:
-V3_add_delivered_at.sql
+1. Add a file `V<number>__<what_it_does>.sql` (two underscores). Never change one that has been run.
+2. Only add: a new column that may be empty, a new table. The released server must keep working on the new schema, so that it
+   can be put back.
+3. Try it on a copy of the real schema, not only on a fresh one.
+4. Say in `CHANGELOG.md` that it has to be run before this version starts.
 
-## Rules
+## What is deleted, every hour
 
-1. Never manually modify the production schema unless explicitly required
-2. Never modify a migration that has already been deployed
-3. Create a new migration for every schema change
-4. Test migratioins against a database containing previous schema
-5. Database migrations must be included in the release containing the application code that requires them
-
-
-## Example
-
-To add a column:
-ALTER TABLE offline_messages ADD COLUMN delivered_at DATETIME NULL;
-
-Create:
-V3_add_delivered_at.sql
-rather than modifying the existing migration
+`CleanupTask`: statuses a day after they expire or are deleted, stored messages after their expiry or 30 days, logged-out sessions
+after 30 days. A group's log keeps 30 days (`GroupService`).

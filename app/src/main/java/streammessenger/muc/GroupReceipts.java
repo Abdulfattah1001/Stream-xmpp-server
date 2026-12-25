@@ -22,14 +22,13 @@ public final class GroupReceipts {
     public void markDirty(String g) { dirty.add(g); }
 
     public void onRead(Session s, String g, long upto) {
-        logger.info("Group receipts onRead called: "+upto);
         svc.cursors.advanceRead(g, s.getUid(), Math.min(upto, svc.committedHead(g))); dirty.add(g);
     }
     private void tick() {
         for (String g : new ArrayList<>(dirty)) {
             dirty.remove(g);
+            if (svc.watchersOf(g).isEmpty()) continue;                     // nobody to tell: they ask when they're back
             try {
-                GroupState st = svc.stateOf(g); if (st == null) continue;
                 Map<String, long[]> db = repo.cursorsOf(g);
                 long dMin = Long.MAX_VALUE, rMin = Long.MAX_VALUE; int n = 0;
                 for (var m : db.entrySet()) {

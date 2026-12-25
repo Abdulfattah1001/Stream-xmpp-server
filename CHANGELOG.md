@@ -4,6 +4,13 @@ All notable changes to this project are documented here
 
 ## [Unreleased]
 
+- **Fixed: a group's permissions couldn't be changed** on a database made by this server. "Add other members" was stored in a column that didn't take the words the app sends, so the whole change failed. The column is changed at start.
+- **Fixed: someone removed from a group while offline never heard of it.** Their phone kept showing the group as if nothing had happened, and every message they wrote failed.
+- **Fixed: old group messages were never deleted.** The hourly job asked for a column that doesn't exist. Now a message goes once everybody has it (after a day at the earliest), or after 30 days.
+- **Invite links can expire, be for a number of people, or need an admin's yes.** `<link ttl uses approval>`; `<join>` answers `<pending/>` when an admin has to agree, admins get `<join-request>`, `<join-requests>` lists who waits and `<join-refuse>` says no. Letting someone in is an ordinary `<add>`. A link that is reset keeps its settings.
+- **A group can be deleted for everyone**: `<delete>`, admins only. Members get a signed `group_deleted` event, also those who are away.
+- `skdm-batch` leaves out people who aren't in the group instead of refusing everyone's key.
+- Read receipts are worked out only for groups that somebody connected is in. Groups can't be made with more than 1024 people. Messages, link tokens and member lists of groups are no longer written to the log.
 - **The database is brought up to date when the server starts.** `DatabaseMigrator` was never called, and the SQL it should run was partly invalid and in the wrong folder. `V1__base.sql` has every table this server needs; tried on an empty database and on one that has them all, where nothing changes. Turn off with `db.migrate=false`.
 - **The old HTTP APIs (5224 bots, 3008 sign-in) answer only on the machine itself**, not on every address. If something on another machine used them, set `httpAddress`.
 - **CI runs** (the folder was called `workflow`, and it was written for PostgreSQL and Maven): the tests, the migrations on a real MySQL, and the build. The deploy steps were for another project and are gone.

@@ -122,7 +122,6 @@ public final class GroupService implements DeliveryService.ExtraPump {
 
     // ------------------------------------------------------------------ inbound
     public void submitMessage(Session s, Tree msg) {
-        log.info(msg.xml());
         String g = Ids.userId(msg.attr("to")), id = msg.attr("id"); Tree enc = msg.child("encrypted");
         if (g == null || id == null || enc == null) { replyMsgErr(s, id, new Cmd.Result(false, "bad-request", 0, 0)); return; }
         if (!rateOk.test(s.getUid() + ":" + g)) { replyMsgErr(s, id, Cmd.Result.err("policy-violation")); return; }
@@ -143,21 +142,19 @@ public final class GroupService implements DeliveryService.ExtraPump {
                 ? "<epoch-mismatch xmlns='urn:xmpp:group:0' current='" + r.epoch() + "'/>" : "") + "</error></message>");
     }
 
-    public void submitSys(Session s, String iqId, String g, String sysType, Tree cmd) {
-        String nonce = cmd.attr("nonce");
-        log.info("1 COMMAND IS "+cmd.xml());
-        if (nonce == null || !NONCE.matcher(nonce).matches()) { GroupHandler.iqError(s, iqId, "bad-request"); return; }
-        log.info("COMMAND IS "+cmd.xml());
-        Cmd cold = new Cmd(Cmd.Type.SYS, s, "sys:" + g + ":" + sysType + ":" + Xml.esc(cmd.attr("nonce") == null ? iqId : cmd.attr("nonce")),
-                "1".equals(cmd.attr("r")), r -> { if (r.ok()) GroupHandler.iqResult(s, iqId, "<seq xmlns='urn:xmpp:group:0' gseq='" + r.gseq() + "' epoch='" + r.epoch() + "'/>");
-                                                  else GroupHandler.iqError(s, iqId, r.error()); });
+    public void submitSys(Session s, String iqId, String g, String sysType, Tree cmd) { submitSys(s, iqId, g, sysType, cmd, ok -> {}); }
 
+    /** [after] hears whether it was accepted. */
+    void submitSys(Session s, String iqId, String g, String sysType, Tree cmd, java.util.function.Consumer<Boolean> after) {
+        String nonce = cmd.attr("nonce");
+        if (nonce == null || !NONCE.matcher(nonce).matches()) { after.accept(false); GroupHandler.iqError(s, iqId, "bad-request"); return; }
         Cmd c = new Cmd(Cmd.Type.SYS, s, "sys:" + g + ":" + sysType + ":" + nonce, "1".equals(cmd.attr("r")), r ->
-        { if (r.ok()) GroupHandler.iqResult(s, iqId, "<seq xmlns='urn:xmpp:group:0' group='" + g + "' gseq='" + r.gseq() + "' epoch='" + r.epoch() + "'/>");
+        { after.accept(r.ok()); if (r.ok()) GroupHandler.iqResult(s, iqId, "<seq xmlns='urn:xmpp:group:0' group='" + g + "' gseq='" + r.gseq() + "' epoch='" + r.epoch() + "'/>");
         else GroupHandler.iqError(s, iqId, r.error()); });
         c.sysType = sysType; c.subject = Ids.userId(cmd.attr("user")); c.role = cmd.attr("role");
         c.sig = cmd.attr("sig");c.fields = cmd.attrs; c.nonce = nonce;
-        if (sysType.equals("add") && c.subject != null && !repo.refusingToBeAdded(s.getUid(), List.of(c.subject)).isEmpty()) {
+        if (sysType.equals("add") && c.subject != null && !askedToJoin(g, c.subject) && !repo.refusingToBeAdded(s.getUid(), List.of(c.subject)).isEmpty()) {
+            after.accept(false);
             GroupHandler.iqError(s, iqId, "not-allowed"); return;       // they only let their contacts add them
         }
         /*if (sysType.equals("add")) {                                   // card is looked up HERE, never on the actor thread
@@ -167,10 +164,24 @@ public final class GroupService implements DeliveryService.ExtraPump {
         actor(g).submit(c);
     }
 
+    private boolean askedToJoin(String g, String u) {
+        try { return repo.hasJoinRequest(g, u); } catch (SQLException e) { return false; }
+    }
+
+    /** The group's admins who are connected are told that someone asks to join; the others ask when they connect. */
+    void tellAdmins(String g, GroupState st, String who) {
+        String xml = "<message type='groupchat' id='" + UUID.randomUUID() + "' from='" + g + "'><join-request xmlns='urn:xmpp:group:0' group='" + g + "' u='" + Xml.esc(who) + "'/></message>";
+        for (Member m : st.members.values()) if (m.role() == Role.ADMIN) {
+            boolean on = false;
+            for (Session s : registry.sessionsOf(m.userId())) if (s.isReady()) { s.writeXML(xml); on = true; }
+            if (!on) offlineNotifier.accept(m.userId(), "group");
+        }
+    }
+
     public void submitSkdm(Session s, String iqId, String g, Tree batch) {
         Cmd c = new Cmd(Cmd.Type.SKDM, s, iqId, false, r -> { if (r.ok()) GroupHandler.iqResult(s, iqId, "");
                                                                else GroupHandler.iqError(s, iqId, r.error()); });
-        try { c.epoch = Integer.parseInt(batch.attr("epoch")); } catch (RuntimeException e) { log.info("BAD_REQUEST"); GroupHandler.iqError(s, iqId, "bad-request"); return; }
+        try { c.epoch = Integer.parseInt(batch.attr("epoch")); } catch (RuntimeException e) { GroupHandler.iqError(s, iqId, "bad-request"); return; }
         c.device = String.valueOf(s.getSlot());
         c.items = batch.kids;
         actor(g).submit(c);
@@ -181,7 +192,8 @@ public final class GroupService implements DeliveryService.ExtraPump {
         String name = cmd.attr("name");
         Set<String> members = new LinkedHashSet<>();
         for (Tree k : cmd.kids) if (k.name.equals("m") && !Ids.userId(k.attr("u")).equals(s.getUid())) members.add(Ids.userId(k.attr("u")));
-        if (name == null || name.isBlank() || /*members.isEmpty() || members.size() > 1023 ||*/ !allExist.test(members)) { log.info("BAD-REQUEST"); GroupHandler.iqError(s, iqId, "bad-request"); return; }
+        if (members.size() > 1023) { GroupHandler.iqError(s, iqId, "resource-constraint"); return; }
+        if (name == null || name.isBlank() || !allExist.test(members)) { GroupHandler.iqError(s, iqId, "bad-request"); return; }
         // Someone who only lets their contacts add them, and doesn't have the creator in theirs: the app says so
         if (!repo.refusingToBeAdded(s.getUid(), members).isEmpty()) { GroupHandler.iqError(s, iqId, "not-allowed"); return; }
         String g = "g_" + HexFormat.of().formatHex(randomBytes(6)), eventId = "sys:" + g + ":created";
@@ -192,7 +204,7 @@ public final class GroupService implements DeliveryService.ExtraPump {
         String xml = "<message type='groupchat' id='" + eventId + "' from='" + g + "' gseq='1' ts='" + System.currentTimeMillis() + "'><group-event xmlns='urn:xmpp:group:0' type='created' actor='"
                 + s.getUid() + "' subject='' role='' info_version='1' epoch='1' sig='" + Xml.esc(cmd.attr("sig") == null ? "" : cmd.attr("sig"))
                 + "' nonce='" + Xml.esc(cmd.attr("nonce") == null ? "" : cmd.attr("nonce")) + "'>"
-                + "<info name='" + Xml.esc(name) + "' description='' avatar='' send_policy='all' edit_policy='admins' join_policy='invite' count='" + (members.size() + 1) + "'/>"
+                + "<info name='" + Xml.esc(name) + "' description='' avatar='' send_policy='all' edit_policy='admins' join_policy='admins' count='" + (members.size() + 1) + "'/>"
                 + roster + "</group-event></message>";                      // full roster inside the event: creator & members need no snapshot
         try { repo.createGroup(g, name, s.getUid(), members, eventId, xml); }
         catch (SQLException e) { GroupHandler.iqError(s, iqId, "internal-server-error"); return; }
@@ -267,26 +279,27 @@ public final class GroupService implements DeliveryService.ExtraPump {
                 groupsCache.invalidate(e.subject());
                 if (!e.subject().equals(e.sender())) wakeIfOffline(e.subject());
             }
-            case "remove", "leave" -> {
-                for (Session s : registry.sessionsOf(e.subject())) {
-                    SessionGroupState st = s.groupState(g);
-                    if (st != null) synchronized (st) {
-                        if (st.sent() >= e.gseq()) s.dropGroupState(g);       // removal event already delivered live
-                        else { st.setLeft(e.gseq()); st.setLive(false); delivery.request(s); }
-                    }
-                    Set<Session> w = watchers.get(g); if (w != null) w.remove(s);
-                }
-                groupsCache.invalidate(e.subject());
+            case "remove", "leave" -> { for (Session s : registry.sessionsOf(e.subject())) unbind(s, g, e.gseq()); groupsCache.invalidate(e.subject()); }
+            case "delete" -> {
+                for (Session s : new ArrayList<>(watchers.getOrDefault(g, Set.of()))) { unbind(s, g, e.gseq()); groupsCache.invalidate(s.getUid()); }
+                watchers.remove(g);
             }
             default -> {}
         }
     }
 
+    /** Not in the group any more: gets everything up to [last], the event that says so, and nothing after. */
+    private void unbind(Session s, String g, long last) {
+        SessionGroupState st = s.groupState(g);
+        if (st != null) synchronized (st) {
+            if (st.sent() >= last) s.dropGroupState(g);                       // delivered live
+            else { st.setLeft(last); st.setLive(false); delivery.request(s); }
+        }
+        Set<Session> w = watchers.get(g); if (w != null) w.remove(s);
+    }
+
     private void bindUser(String g, String userId, long sentBefore, long joined) {
-        log.info("BINDING USER "+g +" user-id "+userId);
         for (Session s : registry.sessionsOf(userId)) {
-            log.info("Binding for user: "+userId);
-            if (!s.isReady()) log.info("Session isn't ready for group bindUser");
             if (!s.isReady()) continue;
             s.putGroupStateIfAbsent(g, new SessionGroupState(sentBefore, joined));
             watchers.computeIfAbsent(g, k -> ConcurrentHashMap.newKeySet()).add(s);
@@ -335,7 +348,12 @@ public final class GroupService implements DeliveryService.ExtraPump {
                 GroupMeta mt = meta(m.groupId()); mt.head.accumulateAndGet(m.head(), Math::max); mt.floor = m.floor();
                 long cur = Math.max(Math.max(cursors.acked(m.groupId(), key, own.getOrDefault(m.groupId(), m.ackedGseq())), m.joinedGseq() - 1),
                                     s.resumedGroupFloor().getOrDefault(m.groupId(), 0L));
-                s.putGroupStateIfAbsent(m.groupId(), new SessionGroupState(cur, m.joinedGseq()));
+                SessionGroupState st = new SessionGroupState(cur, m.joinedGseq());
+                if (m.leftGseq() != Long.MAX_VALUE) {                          // left or removed while this phone was away
+                    if (cur < m.leftGseq()) { st.setLeft(m.leftGseq()); s.putGroupStateIfAbsent(m.groupId(), st); }
+                    continue;
+                }
+                s.putGroupStateIfAbsent(m.groupId(), st);
                 watchers.computeIfAbsent(m.groupId(), k -> ConcurrentHashMap.newKeySet()).add(s);
             }
             delivery.request(s);
@@ -362,14 +380,12 @@ public final class GroupService implements DeliveryService.ExtraPump {
             int rounds = 0;
             while (!st.isLive() && s.isReady() && s.inFlightDurable() < MAX_IN_FLIGHT && rounds++ < 5) {
                 if (st.sent() + 1 < mt.floor && st.sent() + 1 >= st.joined()) {              // history pruned past our cursor
-                    s.writeRaw("<group-resync xmlns='urn:xmpp:group:0' group='" + g + "' as_of='" + mt.floor + "'/>");
+                    if (st.left() == Long.MAX_VALUE) s.writeRaw("<group-resync xmlns='urn:xmpp:group:0' group='" + g + "' as_of='" + mt.floor + "'/>");
                     st.setSent(mt.floor - 1);
                 }
                 List<GroupRepository.LogRow> rows = repo.readLog(g, st.sent(), st.joined(), st.left(), PAGE);
                 synchronized (st) {
                     for (GroupRepository.LogRow r : rows) {
-                        log.info("ROWS TO SENT IS: " + r.payload());
-
                         // 1. If we somehow fetched an old message, just skip it.
                         if (r.gseq() <= st.sent()) {
                             continue;

@@ -20,6 +20,12 @@ public final class GroupMutations {
     public static Mutation remove(String g, String u, long gseq) { return c -> {
         run(c, "UPDATE group_member SET left_gseq=? WHERE group_id=? AND user_id=? AND left_gseq IS NULL", gseq, g, u);
         run(c, "UPDATE group_info SET member_count=member_count-1, epoch=epoch+1, info_version=info_version+1 WHERE group_id=?", g); }; }
+    /** Deleted for everyone: nobody is in it any more, its links stop working, nobody waits to join. */
+    public static Mutation delete(String g, long gseq) { return c -> {
+        run(c, "UPDATE group_member SET left_gseq=? WHERE group_id=? AND left_gseq IS NULL", gseq, g);
+        run(c, "UPDATE group_info SET member_count=0, epoch=epoch+1, info_version=info_version+1 WHERE group_id=?", g);
+        run(c, "UPDATE group_link SET revoked_at=? WHERE group_id=? AND revoked_at IS NULL", System.currentTimeMillis(), g);
+        run(c, "DELETE FROM group_join_request WHERE group_id=?", g); }; }
     public static Mutation role(String g, String u, Role r) { return c -> {
         run(c, "UPDATE group_member SET role=? WHERE group_id=? AND user_id=?", r.name().toLowerCase(), g, u);
         run(c, "UPDATE group_info SET info_version=info_version+1 WHERE group_id=?", g); }; }

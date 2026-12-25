@@ -57,11 +57,13 @@ public final class ConnectionPool {
     private volatile boolean closed = false;
 
     public ConnectionPool(ServerConfig config) {
-        this.jdbcUrl = config.getDbUrl();
-        this.username = config.getDbUser();
-
         // Password from environment - never from config object
-        String dbPass = System.getenv("DB_PASSWORD");
+        this(config.getDbUrl(), config.getDbUser(), System.getenv("DB_PASSWORD"), config.getDbPoolMin(), config.getDbPoolMax(), config.getDbPoolTimeout());
+    }
+
+    public ConnectionPool(String url, String user, String dbPass, int min, int max, long timeoutMs) {
+        this.jdbcUrl = url;
+        this.username = user;
 
         if (dbPass == null || dbPass.isEmpty()) {
             throw new IllegalStateException(
@@ -69,9 +71,9 @@ public final class ConnectionPool {
         }
         this.password = dbPass.toCharArray();
 
-        this.minConnections = config.getDbPoolMin();
-        this.maxConnections = config.getDbPoolMax();
-        this.connectionTimeoutMs = config.getDbPoolTimeout();
+        this.minConnections = min;
+        this.maxConnections = max;
+        this.connectionTimeoutMs = timeoutMs;
         this.idleTimeoutMs = 600_000;    // 10 minutes
         this.maxLifetimeMs = 1_800_000;  // 30 minutes
         this.validationQuery = "SELECT 1";

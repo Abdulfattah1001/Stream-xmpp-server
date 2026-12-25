@@ -41,7 +41,9 @@ Commands are IQs to the group, with one of these actions:
 | | |
 |---|---|
 | `create`, `add`, `remove`, `leave`, `role`, `info`, `settings` | Changes. Whoever isn't allowed gets `forbidden` |
-| `link`, `link-preview`, `join` | Invite links |
+| `link`, `link-preview`, `join` | Invite links. `ttl` (seconds), `uses` (people) and `approval` (`1`: an admin lets each person in) change the link; 0 = no limit |
+| `join-requests`, `join-refuse` | Who waits to join the groups I'm an admin of; saying no. Saying yes is `add` |
+| `delete` | Delete the group for everyone (admins) |
 | `skdm-batch`, `skdm-request` | Handing members the key to read the sender's messages; asking for a missing one |
 | `snapshot`, `sync`, `read` | The group as it is now; what I missed; read up to here |
 

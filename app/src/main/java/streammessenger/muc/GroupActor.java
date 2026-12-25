@@ -145,7 +145,6 @@ final class GroupActor implements Runnable {
             return null;
         }
         boolean admin = m.role() == Role.ADMIN;
-        log.info("VALIDATING");
         switch (c.sysType) {
             case "add":      if (!admin && !"all".equals(state.joinPolicy)) return "forbidden";   // "Add other members" permission
                              if (state.members.containsKey(c.subject)) return "conflict";
@@ -158,7 +157,13 @@ final class GroupActor implements Runnable {
                              if (!state.members.containsKey(c.subject)) return "item-not-found";
                              return "member".equals(c.role) && state.isAdmin(c.subject) && state.adminCount() == 1 ? "last-admin" : null;
             case "info":     return admin || "all".equals(state.editPolicy) ? null : "forbidden";
-            case "settings": return admin ? null : "forbidden";
+            case "delete":   return admin ? null : "forbidden";
+            case "settings": if (!admin) return "forbidden";
+                             for (String k : List.of("send_policy", "edit_policy", "join_policy")) {
+                                 String v = c.fields.get(k);
+                                 if (v != null && !v.equals("all") && !v.equals("admins")) return "bad-request";
+                             }
+                             return null;
             default:         return "bad-request";
         }
     }
@@ -182,6 +187,9 @@ final class GroupActor implements Runnable {
             case "remove": case "leave":
                 state.members.remove(c.subject); state.memberCount--; state.epoch++; state.infoVersion++;
                 mut = GroupMutations.remove(groupId, c.subject, gseq); type = c.sysType.equals("leave") ? "member_left" : "member_removed"; break;
+            case "delete":
+                state.members.clear(); state.memberCount = 0; state.epoch++; state.infoVersion++;
+                mut = GroupMutations.delete(groupId, gseq); type = "group_deleted"; break;
             case "role": {
                 Role r = "admin".equals(c.role) ? Role.ADMIN : Role.MEMBER; Member o = state.members.get(c.subject);
                 state.members.put(c.subject, new Member(c.subject, r, o.joinedGseq(), o.mutedUntilMs())); state.infoVersion++;
@@ -225,11 +233,12 @@ final class GroupActor implements Runnable {
         List<MessageQueueRepository.Row> rows = new ArrayList<>(c.items.size());
         for (Tree it : c.items) {
             String to = Ids.userId(it.attr("to"));
-            log.log(Level.INFO,"HANDLING ... to " + to);
             int slot;
             try { slot = it.attr("device") == null ? 1 : Integer.parseInt(it.attr("device")); }
             catch (NumberFormatException e)               { c.reply.accept(Cmd.Result.err("bad-request")); return; }
-            if (!state.members.containsKey(to))           { c.reply.accept(Cmd.Result.err("forbidden")); return; }   // never SKDM a non-member
+            // Never to a non-member. The others still get theirs: refusing the whole batch meant one person who had just
+            // left kept the key from everybody.
+            if (to == null || !state.members.containsKey(to)) continue;
             // The digest makes a NEW key in the same epoch (periodic rotation, reinstall, re-key) a new queue row:
             // the queue keeps the old payload on a duplicate id, so the recipient would never get the new key.
             // The same key re-sent (client retry) still dedupes.
@@ -247,7 +256,6 @@ final class GroupActor implements Runnable {
                 for (MessageQueueRepository.Row r : rows) {
                     for (Session s : svc.registry.sessionsOf(r.to())) {
                         if (s.isReady()) {
-                            log.info("Waking delivery pump for live SKDM recipient: " + r.to());
                             svc.delivery.request(s);
                         }
                     }

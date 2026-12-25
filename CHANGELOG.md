@@ -4,6 +4,7 @@ All notable changes to this project are documented here
 
 ## [Unreleased]
 
+- **A message that waited for its device says when it was sent** (`<delay stamp>`, in milliseconds). It showed the time it arrived, on phones and in the web Messenger, and disappearing messages lasted longer than on the sender's phone. Messages that are delivered at once are unchanged.
 - **A reaction wakes the phone of the person it's for**, so the app can show a notification while it's closed. The push says nothing about it: no name, no emoji.
 - **Fixed: the server didn't start from the single jar** (`app-all.jar`): "Cannot invoke AwsSecretsManagerSupport…". The jar kept only one of the two lists of Flyway's plugins. They're merged now, gRPC's too. `installDist` never had the problem.
 - **Fixed: a group's permissions couldn't be changed** on a database made by this server. "Add other members" was stored in a column that didn't take the words the app sends, so the whole change failed. The column is changed at start.

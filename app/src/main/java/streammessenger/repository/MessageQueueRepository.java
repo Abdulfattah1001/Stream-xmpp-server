@@ -13,7 +13,23 @@ import streammessenger.db.ConnectionPool;
 import streammessenger.db.Jdbc;
 
 public final class MessageQueueRepository {
-    public record QueuedItem(long seq, String messageId, String kind, String payload) {}
+    /** [waitedMs]: how long it has been in the queue. */
+    public record QueuedItem(long seq, String messageId, String kind, String payload, long waitedMs) {
+
+        /** A message that waited longer than this says when it was sent; one that didn't was sent "now". */
+        private static final long WAITED = 10_000;
+
+        /**
+         * The stanza to send: a message that waited gets the time it was sent, {@code <delay stamp>}. In milliseconds
+         * since 1970, not XEP-0203's date: that's what the app's library reads (it fails on a date).
+         */
+        public String stanza(long now) {
+            if (!"chat".equals(kind) || waitedMs < WAITED) return payload;
+            int end = payload.lastIndexOf("</message>");
+            if (end < 0 || !payload.contains("<encrypted ") || payload.contains("urn:xmpp:delay")) return payload;
+            return payload.substring(0, end) + "<delay xmlns='urn:xmpp:delay' stamp='" + (now - waitedMs) + "'/>" + payload.substring(end);
+        }
+    }
 
     private final ConnectionPool pool;
     public MessageQueueRepository(ConnectionPool pool) { this.pool = pool; ensureKindColumn(); perDevice = ensureDeviceColumn(); }
@@ -131,13 +147,13 @@ public final class MessageQueueRepository {
         try (Connection c = pool.getConnection()) {
             List<QueuedItem> items = new ArrayList<>();
             try (PreparedStatement sel = c.prepareStatement("""
-                SELECT seq,message_id,kind,payload FROM message_queue
+                SELECT seq,message_id,kind,payload,TIMESTAMPDIFF(MICROSECOND,created_at,NOW(3)) DIV 1000 FROM message_queue
                 WHERE to_user_id=? AND status='pending' AND expires_at>NOW()
                 %s ORDER BY seq LIMIT ? FOR UPDATE SKIP LOCKED""".formatted(perDevice ? "AND to_device=" + slot : ""))) {
                 sel.setString(1, userId); sel.setInt(2, limit);
                 try (ResultSet rs = sel.executeQuery()) {
                     while (rs.next()) items.add(new QueuedItem(rs.getLong(1), rs.getString(2),
-                                                               rs.getString(3), rs.getString(4)));
+                                                               rs.getString(3), rs.getString(4), rs.getLong(5)));
                 }
             }
             if (items.isEmpty()) { c.rollback(); return items; }

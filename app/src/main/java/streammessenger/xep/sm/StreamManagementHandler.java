@@ -108,7 +108,7 @@ public final class StreamManagementHandler {
         this.groups = groups;
         // Clean expired SM states every 2 minutes
         cleaner.scheduleAtFixedRate(
-                this::cleanExpiredStates, 2, 2, TimeUnit.MINUTES);
+                () -> cleanExpiredStates(System.currentTimeMillis()), 2, 2, TimeUnit.MINUTES);
     }
 
     private Consumer<Session> activationHook() {
@@ -538,8 +538,7 @@ public final class StreamManagementHandler {
      * After TTL expires, the client MUST do full re-authentication.
      * The session token stored on the device handles this transparently.
      */
-    private void cleanExpiredStates() {
-        long now = System.currentTimeMillis();
+    void cleanExpiredStates(long now) {
         int removed = 0;
 
         for (Map.Entry<String, PersistedSmState> entry

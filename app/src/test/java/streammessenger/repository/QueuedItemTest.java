@@ -22,4 +22,15 @@ class QueuedItemTest {
         assertEquals(receipt, new QueuedItem(2, "r1", "receipt", receipt, 3_600_000).stanza(4_600_000));
         assertEquals(deleted, new QueuedItem(3, "d1", "chat", deleted, 3_600_000).stanza(4_600_000));
     }
+
+    /** Written to a connection that was already dead, then sent again when the phone resumes its session. */
+    @Test
+    void aMessageSentAgainAfterAResumeSaysWhenItWasSent() {
+        String stamped = MSG.replace("</message>", "<delay xmlns='urn:xmpp:delay' stamp='1000000'/></message>");
+        assertEquals(stamped, new streammessenger.xep.sm.UnackedStanza(5, MSG, 1_000_000, 42, null, 0).resend(1_120_000));
+        // One that had its time already keeps that one
+        assertEquals(stamped, new streammessenger.xep.sm.UnackedStanza(5, stamped, 1_060_000, 42, null, 0).resend(1_120_000));
+        assertEquals(MSG, new streammessenger.xep.sm.UnackedStanza(5, MSG, 1_000_000, 42, null, 0).resend(1_002_000));
+        assertEquals(MSG, new streammessenger.xep.sm.UnackedStanza(5, MSG, 1_000_000, 0, "g1", 7).resend(1_120_000));
+    }
 }

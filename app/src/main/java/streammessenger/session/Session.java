@@ -316,7 +316,9 @@ public class Session {
     /** Called on every inbound element after READY. Retransmit first (keeps seq numbering), then pump. */
     public void onClientActive() {
         if (!ready || !activated.compareAndSet(false, true)) return;
-        for (UnackedStanza u : pendingRetransmit) writeRaw(u.xml());
+        // Written to a connection that was already dead: they arrive only now, and say when they were sent
+        long now = System.currentTimeMillis();
+        for (UnackedStanza u : pendingRetransmit) writeRaw(u.resend(now));
         pendingRetransmit = List.of();
         activationHook.accept(this);
     }

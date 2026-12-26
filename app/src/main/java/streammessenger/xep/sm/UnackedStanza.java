@@ -32,4 +32,9 @@ package streammessenger.xep.sm;
 
 public record UnackedStanza(long seqNum, String xml, long sentAt, long dbSeq, String groupId, long gseq) {
     public boolean durable() { return dbSeq > 0 || groupId != null; }
+
+    /** What to send after a resume: a one-to-one message says when it was first sent, everything else is as it was. */
+    public String resend(long now) {
+        return dbSeq > 0 && groupId == null ? streammessenger.stanza.SentTime.stamp(xml, sentAt, now) : xml;
+    }
 }

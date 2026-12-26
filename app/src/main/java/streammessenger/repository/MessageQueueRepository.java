@@ -16,18 +16,9 @@ public final class MessageQueueRepository {
     /** [waitedMs]: how long it has been in the queue. */
     public record QueuedItem(long seq, String messageId, String kind, String payload, long waitedMs) {
 
-        /** A message that waited longer than this says when it was sent; one that didn't was sent "now". */
-        private static final long WAITED = 10_000;
-
-        /**
-         * The stanza to send: a message that waited gets the time it was sent, {@code <delay stamp>}. In milliseconds
-         * since 1970, not XEP-0203's date: that's what the app's library reads (it fails on a date).
-         */
+        /** The stanza to send: a message that waited says when it was sent. */
         public String stanza(long now) {
-            if (!"chat".equals(kind) || waitedMs < WAITED) return payload;
-            int end = payload.lastIndexOf("</message>");
-            if (end < 0 || !payload.contains("<encrypted ") || payload.contains("urn:xmpp:delay")) return payload;
-            return payload.substring(0, end) + "<delay xmlns='urn:xmpp:delay' stamp='" + (now - waitedMs) + "'/>" + payload.substring(end);
+            return "chat".equals(kind) ? streammessenger.stanza.SentTime.stamp(payload, now - waitedMs, now) : payload;
         }
     }
 

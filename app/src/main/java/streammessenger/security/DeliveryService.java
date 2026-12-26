@@ -218,6 +218,27 @@ public final class DeliveryService {
     public void ackNow(String userId, List<Long> seqs) throws SQLException { repo.ack(userId, seqs); }
     public void reassign(String oldSid, String newSid) throws SQLException { repo.reassignSession(oldSid, newSid); }
     public void requeueSession(String sid) { try { repo.requeueSession(sid); } catch (SQLException e) { log.warning(e.toString()); } }
+
+    /**
+     * What was written to a connection that won't be resumed goes back in the queue, and out again at once if the device
+     * is connected anew. Without it those messages stayed "sent" to a connection that no longer exists: the device never
+     * got them, until the server was restarted.
+     */
+    public void requeueLost(String userId, int slot, String sid) {
+        try {
+            int n = repo.requeueSession(sid);
+            if (n > 0) log.info(n + " unconfirmed for " + userId + " back in the queue");
+        } catch (SQLException e) {
+            log.warning("requeue " + sid + ": " + e);
+        }
+        for (Session s : registry.readySessions(userId)) if (s.getSlot() == slot && !s.getSessionId().equals(sid)) request(s);
+    }
+
+    /** True if this device has another connection that is ready. */
+    public boolean connectedElsewhere(Session gone) {
+        return gone.getUid() != null && registry.readySessions(gone.getUid()).stream()
+                .anyMatch(s -> s != gone && s.getSlot() == gone.getSlot());
+    }
     public void onSessionClosed(Session s) { pumpBySession.remove(s.getSessionId()); }
     private Pump pump(Session s) { return pumpBySession.computeIfAbsent(s.getSessionId(), k -> new Pump()); }
 }

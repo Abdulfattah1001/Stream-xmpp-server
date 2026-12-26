@@ -4,6 +4,7 @@ All notable changes to this project are documented here
 
 ## [Unreleased]
 
+- **Fixed: messages lost to a phone that was offline for more than 5 minutes.** What had been written to its dead connection stayed marked as sent when that connection's saved state expired, and only a restart of the server sent it again. It goes back in the queue now, also when the phone signs in anew before its old connection is found dead. (branch `offline-delivery`; revert point: tag `pre-offline-delivery-2026-12-26`)
 - **A message that waited for its device says when it was sent** (`<delay stamp>`, in milliseconds). It showed the time it arrived, on phones and in the web Messenger, and disappearing messages lasted longer than on the sender's phone. Also one that was written to a connection that was already dead and is sent again when the phone resumes its session. Messages that are delivered at once are unchanged.
 - **A reaction wakes the phone of the person it's for**, so the app can show a notification while it's closed. The push says nothing about it: no name, no emoji.
 - **Fixed: the server didn't start from the single jar** (`app-all.jar`): "Cannot invoke AwsSecretsManagerSupport…". The jar kept only one of the two lists of Flyway's plugins. They're merged now, gRPC's too. `installDist` never had the problem.

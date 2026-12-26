@@ -495,8 +495,10 @@ public final class StreamManagementHandler {
 
         StreamManagementState smState = session.getSmState();
 
-        if (!smState.isResumable()) {
+        // The phone changed networks and signed in again before this connection was found dead: nobody will resume it
+        if (!smState.isResumable() || delivery.connectedElsewhere(session)) {
             smState.disable();
+            if (session.getUid() != null) delivery.requeueLost(session.getUid(), session.getSlot(), session.getSessionId());
             logger.info("SM state discarded (not resumable) uid="
                     + session.getSessionId());
             return;
@@ -543,7 +545,9 @@ public final class StreamManagementHandler {
         for (Map.Entry<String, PersistedSmState> entry
                 : smStateStore.entrySet()) {
             if (now - entry.getValue().savedAt() > SM_STATE_TTL_MS) {
-                smStateStore.remove(entry.getKey());
+                PersistedSmState p = entry.getValue();
+                if (!smStateStore.remove(entry.getKey(), p)) continue;         // resumed just now
+                delivery.requeueLost(p.userId(), p.slot(), p.sessionId());     // offline longer than that: its messages wait in the queue
                 removed++;
             }
         }

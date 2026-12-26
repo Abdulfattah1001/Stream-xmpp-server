@@ -31,4 +31,7 @@ jobs:
         if: failure()
         with: { name: test-report, path: app/build/reports/tests/test/ }
       - name: What gets deployed
-        run: ./gradlew :app:installDist
+        run: ./gradlew :app:installDist :app:shadowJar
+      # Two of Flyway's libraries list their plugins in files with one name; unmerged, the server dies at its start
+      - name: The single jar has every Flyway plugin
+        run: test "$(unzip -p app/build/libs/app-all.jar META-INF/services/org.flywaydb.core.extensibility.Plugin | grep -c '^org.flywaydb.core')" -gt 20

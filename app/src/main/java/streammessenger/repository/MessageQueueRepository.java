@@ -13,7 +13,14 @@ import streammessenger.db.ConnectionPool;
 import streammessenger.db.Jdbc;
 
 public final class MessageQueueRepository {
-    public record QueuedItem(long seq, String messageId, String kind, String payload) {}
+    /** [waitedMs]: how long it has been in the queue. */
+    public record QueuedItem(long seq, String messageId, String kind, String payload, long waitedMs) {
+
+        /** The stanza to send: a message that waited says when it was sent. */
+        public String stanza(long now) {
+            return "chat".equals(kind) ? streammessenger.stanza.SentTime.stamp(payload, now - waitedMs, now) : payload;
+        }
+    }
 
     private final ConnectionPool pool;
     public MessageQueueRepository(ConnectionPool pool) { this.pool = pool; ensureKindColumn(); perDevice = ensureDeviceColumn(); }
@@ -131,13 +138,13 @@ public final class MessageQueueRepository {
         try (Connection c = pool.getConnection()) {
             List<QueuedItem> items = new ArrayList<>();
             try (PreparedStatement sel = c.prepareStatement("""
-                SELECT seq,message_id,kind,payload FROM message_queue
+                SELECT seq,message_id,kind,payload,TIMESTAMPDIFF(MICROSECOND,created_at,NOW(3)) DIV 1000 FROM message_queue
                 WHERE to_user_id=? AND status='pending' AND expires_at>NOW()
                 %s ORDER BY seq LIMIT ? FOR UPDATE SKIP LOCKED""".formatted(perDevice ? "AND to_device=" + slot : ""))) {
                 sel.setString(1, userId); sel.setInt(2, limit);
                 try (ResultSet rs = sel.executeQuery()) {
                     while (rs.next()) items.add(new QueuedItem(rs.getLong(1), rs.getString(2),
-                                                               rs.getString(3), rs.getString(4)));
+                                                               rs.getString(3), rs.getString(4), rs.getLong(5)));
                 }
             }
             if (items.isEmpty()) { c.rollback(); return items; }

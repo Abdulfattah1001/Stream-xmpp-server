@@ -132,7 +132,7 @@ public final class DeliveryService {
                     worked = true;
                     for (int i = 0; i < batch.size(); i++) {
                         var it = batch.get(i);
-                        if (!s.writeDurable(it.payload(), it.seq())) {
+                        if (!s.writeDurable(it.stanza(System.currentTimeMillis()), it.seq())) {
                             repo.requeueSeqs(batch.subList(i + 1, batch.size()).stream().map(MessageQueueRepository.QueuedItem::seq).toList());
                             s.closeQuietly(); return;
                         }
@@ -163,7 +163,7 @@ public final class DeliveryService {
                     
                     for (int i = 0; i < batch.size(); i++) {
                         var it = batch.get(i);
-                        if (!s.writeDurable(it.payload(), it.seq())) {
+                        if (!s.writeDurable(it.stanza(System.currentTimeMillis()), it.seq())) {
                             // roll back the rest of the claimed batch, then drop the dead session
                             repo.requeueSeqs(batch.subList(i + 1, batch.size()).stream()
                                                   .map(MessageQueueRepository.QueuedItem::seq).toList());

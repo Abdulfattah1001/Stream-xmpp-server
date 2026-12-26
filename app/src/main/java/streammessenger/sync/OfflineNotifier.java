@@ -13,7 +13,7 @@ public class OfflineNotifier implements BiConsumer<String, String> {
     // Only these message kinds trigger a high-priority device wake
     // 1:1 chat pushes are sent by EncryptedMessageHandler (they carry the ciphertext); calls by the
     // call handler. Here: group messages, which only need a wake-up.
-    private static final Set<String> PUSHABLE = Set.of("group");
+    private static final Set<String> PUSHABLE = Set.of("group", "reaction");   // one to one messages have a push of their own
     
     private final ConcurrentHashMap<String, PushState> pushState = new ConcurrentHashMap<>();
     private final PushNotificationService push; // Your FCM API client

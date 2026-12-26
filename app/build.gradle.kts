@@ -69,3 +69,9 @@ tasks.jar {
         attributes["Main-Class"] = "streammessenger.App"
     }
 }
+
+// The server as one file, app-all.jar. Libraries list their plugins in files with the same name (Flyway's core and MySQL
+// parts, gRPC): they have to be merged, or the last one wins and the server doesn't start.
+tasks.shadowJar {
+    mergeServiceFiles()
+}
